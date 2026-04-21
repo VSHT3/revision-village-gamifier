@@ -1,0 +1,30 @@
+{
+  "manifest_version": 3,
+  "name": "Revision Village Progress Gamifier",
+  "version": "0.1.0",
+  "description": "A browser extension to gamify Revision Village progress with achievements, ranks, skills, and time tracking.",
+  "action": {
+    "default_title": "Revision Village Gamifier"
+  },
+  "side_panel": {
+    "default_path": "sidepanel.html"
+  },
+  "permissions": ["storage", "sidePanel"],
+  "host_permissions": [
+    "*://*.revisionvillage.com/*",
+    "*://revisionvillage.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "*://*.revisionvillage.com/*",
+        "*://revisionvillage.com/*"
+      ],
+      "js": ["content-script.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
