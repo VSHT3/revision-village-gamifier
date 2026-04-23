@@ -6,6 +6,10 @@
   "action": {
     "default_title": "Revision Village Gamifier"
   },
+  "options_ui": {
+    "page": "pages/options.html",
+    "open_in_tab": true
+  },
   "side_panel": {
     "default_path": "sidepanel.html"
   },

@@ -1,8 +1,10 @@
 const RV_STORAGE_KEY = "rv_gamifier_state";
 const SESSION_FLUSH_INTERVAL_MS = 15000;
 const ACHIEVEMENT_INTERVAL_SECONDS = 300;
+const QUESTION_TOGGLE_SELECTOR = '[data-analytics-name="toggleQuestionCompletion"]';
 let achievementToastQueue = [];
 let achievementToastActive = false;
+const LEVEL_SEGMENTS = new Set(["sl", "hl"]);
 
 function isInvalidatedError(error) {
   const message = String(error?.message ?? error).toLowerCase();
@@ -16,29 +18,148 @@ function isRevisionVillagePage() {
 function defaultState() {
   return {
     version: 1,
+    profile: {
+      name: null
+    },
     visitedPages: 0,
     timeSpentMs: 0,
     timeSpentSeconds: 0,
     achievements: [],
     ranks: [],
     skills: [],
-    pageTime: {}
+    pageTime: {},
+    currentPagePath: null,
+    currentQuestionPagePath: null,
+    pageQuestionProgress: {}
   };
 }
 
+function normalizeState(snapshot) {
+  const base = defaultState();
+  const source = snapshot ?? {};
+
+  return {
+    ...base,
+    ...source,
+    profile: {
+      ...base.profile,
+      ...(source.profile ?? {})
+    },
+    achievements: [...(source.achievements ?? [])],
+    ranks: [...(source.ranks ?? [])],
+    skills: [...(source.skills ?? [])],
+    pageTime: { ...(source.pageTime ?? {}) },
+    pageQuestionProgress: { ...(source.pageQuestionProgress ?? {}) }
+  };
+}
+
+function syncStateInPlace(target, snapshot) {
+  const nextState = normalizeState(snapshot);
+
+  for (const key of Object.keys(target)) {
+    delete target[key];
+  }
+
+  Object.assign(target, nextState);
+  return target;
+}
+
 function getLeafPath() {
-  const segments = window.location.pathname.split("/").filter(Boolean);
+  const segments = window.location.pathname
+    .split("/")
+    .filter(Boolean)
+    .map((segment) => segment.replace(/-(sl|hl)$/i, ""))
+    .filter((segment) => segment && !LEVEL_SEGMENTS.has(segment.toLowerCase()));
   return segments.length ? segments.join("/") : null;
+}
+
+function parseAnalyticsAttrs(rawAttrs) {
+  if (!rawAttrs) return {};
+
+  return rawAttrs.split(",").reduce((accumulator, entry) => {
+    const [rawKey, ...rawValue] = entry.split(":");
+    const key = rawKey?.trim();
+    const value = rawValue.join(":").trim();
+    if (key && value) accumulator[key] = value;
+    return accumulator;
+  }, {});
+}
+
+function getQuestionCompletionSnapshot() {
+  const buttons = [...document.querySelectorAll(QUESTION_TOGGLE_SELECTOR)];
+  const questions = new Map();
+
+  for (const button of buttons) {
+    const analyticsSource = button.closest(QUESTION_TOGGLE_SELECTOR) || button;
+    const analytics = parseAnalyticsAttrs(analyticsSource.getAttribute("data-analytics-attrs"));
+    const questionKey = analytics.questionId || analytics.questionRef;
+    if (!questionKey) continue;
+
+    const existing = questions.get(questionKey) || {
+      questionId: analytics.questionId || null,
+      questionRef: analytics.questionRef || null,
+      completed: false
+    };
+
+    const completionHost = button.closest("button, [role='button'], .MuiStack-root") || button;
+    const isComplete = Boolean(completionHost.querySelector('[data-testid="CheckCircleIcon"]'));
+    if (isComplete) existing.completed = true;
+    questions.set(questionKey, existing);
+  }
+
+  const total = questions.size;
+  const completed = [...questions.values()].filter((question) => question.completed).length;
+
+  return { total, completed };
+}
+
+async function syncQuestionProgress(state) {
+  const currentPath = getLeafPath();
+  state.currentPagePath = currentPath;
+  state.pageQuestionProgress = state.pageQuestionProgress ?? {};
+
+  if (!currentPath) return saveState(state);
+
+  const snapshot = getQuestionCompletionSnapshot();
+  if (snapshot.total === 0) return saveState(state);
+
+  state.pageQuestionProgress[currentPath] = {
+    completed: snapshot.completed,
+    total: snapshot.total,
+    updatedAt: new Date().toISOString()
+  };
+  state.currentQuestionPagePath = currentPath;
+
+  return saveState(state);
 }
 
 async function loadState() {
   const result = await chrome.storage.local.get(RV_STORAGE_KEY);
-  return result[RV_STORAGE_KEY] ?? defaultState();
+  return normalizeState(result[RV_STORAGE_KEY]);
 }
 
 async function saveState(state) {
   try {
-    await chrome.storage.local.set({ [RV_STORAGE_KEY]: state });
+    const latest = await loadState();
+    const nextState = normalizeState({
+      ...latest,
+      ...state,
+      profile: {
+        ...(state.profile ?? {}),
+        ...(latest.profile ?? {})
+      },
+      pageTime: {
+        ...(latest.pageTime ?? {}),
+        ...(state.pageTime ?? {})
+      },
+      pageQuestionProgress: {
+        ...(latest.pageQuestionProgress ?? {}),
+        ...(state.pageQuestionProgress ?? {})
+      }
+    });
+
+    syncStateInPlace(state, nextState);
+    await chrome.storage.local.set({ [RV_STORAGE_KEY]: nextState });
     return true;
   } catch (error) {
     stopTrackingOnContextLoss();
@@ -424,6 +545,7 @@ async function initialize() {
   const state = await loadState();
   state.visitedPages += 1;
   state.lastSeenAt = new Date().toISOString();
+  state.currentPagePath = getLeafPath();
   await saveState(state);
   renderBadge();
   renderWelcomePanel(state);
@@ -432,11 +554,48 @@ async function initialize() {
   let isVisible = document.visibilityState === "visible";
   let flushTimer = null;
   let stopped = false;
+  let questionSyncTimer = null;
+  let questionPollTimer = null;
+  let observedPath = window.location.pathname;
+
+  const handleStorageChange = (changes, areaName) => {
+    if (areaName !== "local") return;
+    if (!changes?.[RV_STORAGE_KEY]) return;
+
+    syncStateInPlace(state, changes[RV_STORAGE_KEY].newValue);
+  };
+
+  const scheduleQuestionSync = () => {
+    if (stopped) return;
+    if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
+    questionSyncTimer = window.setTimeout(() => {
+      syncQuestionProgress(state).catch((error) => {
+        if (isInvalidatedError(error)) {
+          stopTrackingOnContextLoss();
+          return;
+        }
+        console.error("Revision Village Gamifier question sync failed:", error);
+      });
+    }, 180);
+  };
+
+  const observer = new MutationObserver(() => {
+    const nextPath = window.location.pathname;
+    if (nextPath !== observedPath) {
+      observedPath = nextPath;
+      state.currentPagePath = getLeafPath();
+    }
+    scheduleQuestionSync();
+  });
 
   const stopTracking = () => {
     if (stopped) return;
     stopped = true;
     if (flushTimer) window.clearInterval(flushTimer);
+    if (questionPollTimer) window.clearInterval(questionPollTimer);
+    if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
+    observer.disconnect();
+    chrome.storage.onChanged.removeListener(handleStorageChange);
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     window.removeEventListener("pagehide", handlePageHide);
     window.removeEventListener("beforeunload", handlePageHide);
@@ -484,6 +643,12 @@ async function initialize() {
   document.addEventListener("visibilitychange", handleVisibilityChange);
   window.addEventListener("pagehide", handlePageHide);
   window.addEventListener("beforeunload", handlePageHide);
+  chrome.storage.onChanged.addListener(handleStorageChange);
+  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+  scheduleQuestionSync();
+  questionPollTimer = window.setInterval(() => {
+    scheduleQuestionSync();
+  }, 2000);
 
   flushTimer = window.setInterval(() => {
     flushTime().catch((error) => {

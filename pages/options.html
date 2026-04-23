@@ -1,0 +1,114 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Revision Village Gamifier Settings</title>
+    <link rel="stylesheet" href="../popup.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body class="options-body">
+    <main class="options-shell" aria-label="Revision Village Gamifier settings">
+      <section class="glass-panel options-panel">
+        <div class="options-layout">
+          <header class="topbar">
+            <div>
+              <p class="eyebrow">Revision Village</p>
+              <h1>Settings</h1>
+            </div>
+            <span class="sync-pill" id="options-sync-state">Loading</span>
+          </header>
+
+          <section class="options-hero" aria-label="Settings overview">
+            <div>
+              <p class="eyebrow">Profile</p>
+              <h2 id="options-hero-title">Display Name</h2>
+            </div>
+            <p class="lede">
+              Manage extension preferences outside the side panel. Changes here update the same
+              storage-backed state used by the extension UI.
+            </p>
+          </section>
+
+          <section class="view view--active" aria-label="Settings form">
+            <form class="settings-form" id="options-form">
+              <label class="settings-field" for="profile-name">
+                <span class="settings-field__label">Display Name</span>
+                <input
+                  class="settings-input"
+                  id="profile-name"
+                  name="profileName"
+                  type="text"
+                  maxlength="40"
+                  placeholder="Enter your name"
+                  autocomplete="off"
+                />
+              </label>
+
+              <p class="status" id="options-status">
+                Choose the name shown in the rank hero inside the extension.
+              </p>
+
+              <div class="settings-actions">
+                <button class="menu-item" type="submit">
+                  <span>
+                    <strong>Save Name</strong>
+                    <em>Apply this display name to the extension interface</em>
+                  </span>
+                </button>
+              </div>
+            </form>
+          </section>
+
+          <section class="view view--active" aria-label="Testing controls">
+            <div class="settings-section">
+              <div>
+                <p class="eyebrow">Testing</p>
+                <h2>Time and Achievements</h2>
+              </div>
+              <p class="lede">
+                Use these controls to test unlocks and reset tracked progress without waiting on
+                live study sessions.
+              </p>
+
+              <div class="options-summary" id="options-summary"></div>
+
+              <form class="settings-form" id="time-adjust-form">
+                <label class="settings-field" for="manual-minutes">
+                  <span class="settings-field__label">Add Study Time</span>
+                  <input
+                    class="settings-input"
+                    id="manual-minutes"
+                    name="manualMinutes"
+                    type="number"
+                    min="1"
+                    step="1"
+                    value="30"
+                    inputmode="numeric"
+                  />
+                </label>
+
+                <div class="settings-actions settings-actions--split">
+                  <button class="menu-item" type="submit">
+                    <span>
+                      <strong>Add Minutes</strong>
+                      <em>Increase total time and update achievement progress</em>
+                    </span>
+                  </button>
+                  <button class="menu-item menu-item--danger" type="button" id="reset-progress">
+                    <span>
+                      <strong>Reset Progress</strong>
+                      <em>Clear achievements and all tracked time stats</em>
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+        </div>
+      </section>
+    </main>
+    <script src="../popup-state.js"></script>
+    <script src="options.js"></script>
+  </body>
+</html>
