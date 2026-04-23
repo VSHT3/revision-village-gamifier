@@ -1,27 +1,14 @@
 # CLAUDE.md
 
-Guidance for Claude Code (claude.ai/code) when working in this repo.
+Guidance for Claude Code (claude.ai/code) when working in this repo. And other AIs.
 
 ## Project Overview
 
-**Chrome extension** (Manifest V3). Gamifies [Revision Village](https://revisionvillage.com) — tracks study time, page visits, unlocks achievements. Goal: feel game-like, polished, lightweight.
-
-### Planned Features (full goal)
-
-- Time spent tracking
-- Achievements
-- Ranks
-- Skills
-- Streaks / calendar progress
+**Chrome extension** (Manifest V3). Gamifies [Revision Village](https://revisionvillage.com) — tracks study time, page visits, unlocks achievements.
 
 ## Development Workflow
 
-No build step. Plain vanilla JavaScript. To develop:
-
-1. Open `chrome://extensions` in Chrome
-2. Enable "Developer mode"
-3. Click "Load unpacked", select this directory
-4. After editing, click reload icon on extension card
+No build step. Plain vanilla JavaScript. User is aware on how to develop (save, refresh unpacked plugin, refresh page). No nede to remind, unless specifically asked. 
 
 No npm, no bundler, no linter, no test suite.
 
@@ -37,9 +24,7 @@ No npm, no bundler, no linter, no test suite.
 | `popup.html` / `popup.js` | Popup shell and single-page router |
 | `popup-state.js` | Chrome storage reads and helper formatters |
 | `popup.css` | Glassmorphism dark-theme styles for popup |
-| `views/main.js` | Main popup view |
-| `views/achievements.js` | Achievements subpage |
-| `views/time-spent.js` | Time-spent subpage |
+| `views/` | Pure functions returning HTML strings for each popup screen |
 
 ### Data Flow
 
@@ -64,18 +49,12 @@ All state in `chrome.storage.local` under key `rv_gamifier_state`:
 
 - Tracks time only when tab visible (`visibilitychange` events)
 - Unlocks "focus-milestone" achievements every 5-min interval of cumulative study time
-- Shows welcome toast on page load
 - Queues achievement toast notifications, displays sequentially
-- Detects extension context invalidation — fail silently (handles reloads gracefully)
+- Detects extension context invalidation (handles reloads gracefully)
 
 ### Popup Routing
 
-`popup.js` — minimal client-side router. Loads state once, swaps `#app` container's innerHTML by active view. Views (`views/*.js`) — pure functions, accept state, return HTML string. Uses internal routes — not separate extension pages.
-
-### UI Notes
-
-- Dark frosted-glass (glassmorphism) styling
-- Keep popup compact — avoid heavy opaque wrappers that create visible rectangles
+`popup.js` — minimal client-side router. Loads state once, swaps `#app` container's innerHTML by active view. Views (`views/*.js`) — pure functions, accept state, return HTML string.
 
 ## Planned but Not Yet Implemented
 

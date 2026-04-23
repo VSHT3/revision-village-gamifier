@@ -1,8 +1,8 @@
 window.RVPopupViews = window.RVPopupViews || {};
 
 window.RVPopupViews.timeSpent = function renderTimeSpentView(state, { drillPath = null } = {}) {
-  const { getRollupTime, getChildren, getSectionTime, formatTime, formatSegment } = window.RVPopupState;
-  const pageTime = state?.pageTime ?? {};
+  const { getRollupTime, getChildren, hasChildren, getSectionTime, formatTime, formatSegment, getNormalizedPageTime } = window.RVPopupState;
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
 
   const totalSeconds = getRollupTime(pageTime, drillPath);
   const children = getChildren(pageTime, drillPath);
@@ -18,20 +18,32 @@ window.RVPopupViews.timeSpent = function renderTimeSpentView(state, { drillPath 
     : formatSegment(segments[segments.length - 1]);
 
   const eyebrow = isTopLevel
-    ? "Achievements"
+    ? "Time Tracking"
     : segments.slice(0, -1).map(formatSegment).join(" › ") || "Time Spent";
 
   const childItems = children.map((seg) => {
     const childPath = drillPath ? drillPath + "/" + seg : seg;
     const childSeconds = getRollupTime(pageTime, childPath);
-    const childHasChildren = getChildren(pageTime, childPath).length > 0;
+    const childHasChildren = hasChildren(pageTime, childPath);
+
+    if (!childHasChildren) {
+      return `
+        <article class="menu-item menu-item--static">
+          <span>
+            <strong>${formatSegment(seg)}</strong>
+            <em>${formatTime(childSeconds)}</em>
+          </span>
+        </article>
+      `;
+    }
+
     return `
       <button class="menu-item" type="button" data-route="time-spent" data-path="${childPath}">
         <span>
           <strong>${formatSegment(seg)}</strong>
           <em>${formatTime(childSeconds)}</em>
         </span>
-        ${childHasChildren ? '<span class="menu-item__chevron">›</span>' : ""}
+        <span class="menu-item__chevron">›</span>
       </button>
     `;
   }).join("");
@@ -55,7 +67,7 @@ window.RVPopupViews.timeSpent = function renderTimeSpentView(state, { drillPath 
     `;
   })() : "";
 
-  const emptyState = children.length === 0
+  const emptyState = isTopLevel && Object.keys(pageTime).length === 0
     ? `<article class="badge-card">
         <span class="badge-card__title">No data yet</span>
         <span class="badge-card__meta">Visit Revision Village pages to start tracking.</span>
@@ -68,13 +80,22 @@ window.RVPopupViews.timeSpent = function renderTimeSpentView(state, { drillPath 
         <p class="eyebrow">${eyebrow}</p>
         <h1>${title}</h1>
       </div>
-      <span class="sync-pill">${formatTime(totalSeconds)}</span>
+      <button class="back-button" type="button" data-route="main">Home</button>
     </header>
 
     <section class="view view--active" aria-label="Time spent breakdown">
-      <div class="subpage-header">
-        <button class="back-button" type="button" data-route="${backRoute}" data-path="${backPath ?? ""}">Back</button>
+      <div class="stats" aria-label="Time summary">
+        <article class="stat stat--highlight">
+          <span class="label">Total Time</span>
+          <strong>${formatTime(totalSeconds)}</strong>
+        </article>
       </div>
+
+      ${!isTopLevel ? `
+        <div class="subpage-header">
+          <button class="back-button" type="button" data-route="${backRoute}" data-path="${backPath ?? ""}">Back</button>
+        </div>
+      ` : ""}
 
       ${specialSection}
 
