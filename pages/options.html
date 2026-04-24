@@ -10,6 +10,11 @@
   <body class="options-body">
     <main class="options-shell" aria-label="Revision Village Gamifier settings">
       <section class="glass-panel options-panel">
+        <div class="rv-bg-lights" aria-hidden="true">
+          <span class="rv-bg-blob rv-bg-blob--a"></span>
+          <span class="rv-bg-blob rv-bg-blob--b"></span>
+          <span class="rv-bg-blob rv-bg-blob--c"></span>
+        </div>
         <div class="options-layout">
           <header class="topbar">
             <div>
@@ -49,11 +54,22 @@
                 Choose the name shown in the rank hero inside the extension.
               </p>
 
+              <label class="settings-field" for="title-select">
+                <span class="settings-field__label">Active Title</span>
+                <select
+                  class="settings-input"
+                  id="title-select"
+                  name="titleSelect"
+                >
+                  <option value="">Loading titles…</option>
+                </select>
+              </label>
+
               <div class="settings-actions">
                 <button class="menu-item" type="submit">
                   <span>
-                    <strong>Save Name</strong>
-                    <em>Apply this display name to the extension interface</em>
+                    <strong>Save Profile</strong>
+                    <em>Apply display name and title to the extension interface</em>
                   </span>
                 </button>
               </div>
@@ -88,23 +104,26 @@
                   />
                 </label>
 
-                <div class="settings-actions settings-actions--split">
+                <div class="settings-actions">
                   <button class="menu-item" type="submit">
                     <span>
                       <strong>Add Minutes</strong>
                       <em>Increase total time and update achievement progress</em>
                     </span>
                   </button>
-                  <button class="menu-item menu-item--danger" type="button" id="reset-progress">
-                    <span>
-                      <strong>Reset Progress</strong>
-                      <em>Clear achievements and all tracked time stats</em>
-                    </span>
-                  </button>
                 </div>
               </form>
             </div>
           </section>
+
+          <div class="options-reset-row">
+            <button class="menu-item menu-item--danger options-reset-btn" type="button" id="reset-progress">
+              <span>
+                <strong>Reset Progress</strong>
+                <em>Clear all time, achievements, XP and level</em>
+              </span>
+            </button>
+          </div>
         </div>
       </section>
     </main>

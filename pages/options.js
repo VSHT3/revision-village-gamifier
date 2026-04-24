@@ -65,6 +65,22 @@ function updateStatus(message, syncLabel) {
   if (syncState) syncState.textContent = syncLabel;
 }
 
+function populateTitleSelect(state) {
+  const select = document.getElementById("title-select");
+  if (!select || select === document.activeElement) return;
+
+  const allTitles = window.RVPopupState.getAllAvailableTitles(state);
+  const currentOverride = state?.profile?.titleOverride || "";
+  const levelInfo = window.RVPopupState.getLevelInfo(state);
+  const defaultTitle = levelInfo.title;
+
+  select.innerHTML = `<option value="">${defaultTitle} (auto)</option>` +
+    allTitles
+      .filter((t) => t.unlocked)
+      .map((t) => `<option value="${t.title}" ${t.title === currentOverride ? "selected" : ""}>${t.title} · ${t.source}</option>`)
+      .join("");
+}
+
 function render(state) {
   currentState = state;
 
@@ -77,9 +93,12 @@ function render(state) {
   }
 
   if (heroTitle) {
-    heroTitle.textContent = profileName || "Display Name";
+    const levelInfo = window.RVPopupState.getLevelInfo(state);
+    const activeTitle = window.RVPopupState.getActiveTitle(state, levelInfo);
+    heroTitle.textContent = profileName ? `${profileName}, ${activeTitle}` : activeTitle;
   }
 
+  populateTitleSelect(state);
   renderSummary(state);
 
   updateStatus(
@@ -99,11 +118,13 @@ async function saveProfileName(event) {
   event.preventDefault();
 
   const input = getProfileInput();
+  const titleSelect = document.getElementById("title-select");
   if (!input) return;
 
   const nextState = await loadLatestState();
   nextState.profile = { ...(nextState.profile || {}) };
   nextState.profile.name = input.value.trim() || null;
+  nextState.profile.titleOverride = titleSelect?.value || null;
 
   await window.RVPopupState.saveState(nextState);
   render(nextState);
@@ -158,6 +179,8 @@ async function resetTrackedProgress() {
   nextState.currentPagePath = null;
   nextState.currentQuestionPagePath = null;
   nextState.pageQuestionProgress = {};
+  nextState.questionDifficulty = {};
+  nextState.progression = { level: 1, xp: 0, progressPercent: 0 };
 
   await window.RVPopupState.saveState(nextState);
   render(nextState);

@@ -2,6 +2,9 @@ const ROUTE_VIEW_MAP = {
   main: "main",
   achievements: "achievements",
   "chronos-lord": "chronosLord",
+  "chronos-overall": "chronosOverall",
+  "chronos-questionbank": "chronosQuestionbank",
+  "chronos-subject": "chronosSubject",
   "time-spent": "timeSpent"
 };
 
@@ -24,26 +27,110 @@ function render(route = currentRoute, drillPath = currentDrillPath) {
   if (!app || typeof renderer !== "function") return;
 
   app.innerHTML = renderer(currentState, { drillPath });
+  animateProgressFill(app);
 }
 
-function updateMainViewLive() {
+function animateProgressFill(root) {
+  const fill = root.querySelector(".level-progress__fill[data-target]");
+  if (!fill) return;
+  const target = fill.dataset.target;
+  requestAnimationFrame(() => {
+    requestAnimationFrame(() => {
+      fill.style.width = `${target}%`;
+    });
+  });
+}
+
+function setText(id, text) {
+  const el = document.getElementById(id);
+  if (el && el.textContent !== text) el.textContent = text;
+}
+
+function patchMainView(prevState, nextState) {
   if (currentRoute !== "main") return false;
 
-  const questionValue = document.getElementById("question-progress");
-  const questionLabel = document.getElementById("question-page-label");
-  if (!questionValue || !questionLabel) return false;
+  const root = document.getElementById("app");
+  if (!root || !root.querySelector("#question-progress")) return false;
 
-  const questionProgress = window.RVPopupState.getCurrentPageQuestionProgress(currentState);
-  questionValue.textContent = questionProgress
-    ? `${questionProgress.completed} / ${questionProgress.total}`
-    : "0 / 0";
-  questionLabel.textContent = `Current page: ${
-    questionProgress
-      ? window.RVPopupState.formatPathLabel(questionProgress.path)
-      : "No current page tracked"
-  }`;
+  const {
+    formatTime,
+    getTimeAchievements,
+    getNormalizedPageTime,
+    getSectionTime,
+    getCurrentPageQuestionProgress,
+    formatPathLabel
+  } = window.RVPopupState;
+
+  const progress = getCurrentPageQuestionProgress(nextState);
+  const questionLabel = progress ? `${progress.completed} / ${progress.total}` : "—";
+  const questionMeta = progress ? formatPathLabel(progress.path) : "No current page tracked";
+
+  setText("question-progress", questionLabel);
+  setText("question-page-label", `Current page: ${questionMeta}`);
+  setText("time-spent", formatTime(nextState?.timeSpentSeconds ?? 0));
+  setText("achievement-count", String(nextState?.achievements?.length ?? 0));
+
+  const pageTime = getNormalizedPageTime(nextState?.pageTime ?? {});
+  const statSlots = root.querySelectorAll(".stats .stat");
+  if (statSlots.length >= 6) {
+    const qbStrong = statSlots[3].querySelector("strong");
+    const fcStrong = statSlots[4].querySelector("strong");
+    if (qbStrong) {
+      const next = formatTime(getSectionTime(pageTime, "questionbank"));
+      if (qbStrong.textContent !== next) qbStrong.textContent = next;
+    }
+    if (fcStrong) {
+      const next = formatTime(getSectionTime(pageTime, "flashcards"));
+      if (fcStrong.textContent !== next) fcStrong.textContent = next;
+    }
+  }
+
+  const syncPill = document.getElementById("sync-state");
+  if (syncPill) {
+    const label = nextState ? "Active" : "Waiting";
+    const textNode = syncPill.lastChild;
+    if (textNode && textNode.nodeType === Node.TEXT_NODE) {
+      if (textNode.textContent !== label) textNode.textContent = label;
+    } else if (syncPill.textContent !== label) {
+      syncPill.textContent = label;
+    }
+  }
+
+  const progressFill = root.querySelector(".level-progress__fill");
+  const progressPct = root.querySelector(".level-progress__meta strong");
+  const pct = nextState?.progression?.progressPercent ?? 0;
+  if (progressFill) progressFill.style.width = `${pct}%`;
+  if (progressPct && progressPct.textContent !== `${pct}%`) progressPct.textContent = `${pct}%`;
 
   return true;
+}
+
+function needsFullRerender(prevState, nextState) {
+  if (!prevState || !nextState) return true;
+
+  const prevAch = prevState.achievements?.length ?? 0;
+  const nextAch = nextState.achievements?.length ?? 0;
+  if (prevAch !== nextAch) return true;
+
+  if ((prevState.profile?.name || null) !== (nextState.profile?.name || null)) return true;
+  if ((prevState.profile?.titleOverride || null) !== (nextState.profile?.titleOverride || null)) return true;
+
+  const prevLevel = prevState.progression?.level ?? 1;
+  const nextLevel = nextState.progression?.level ?? 1;
+  if (prevLevel !== nextLevel) return true;
+
+  return false;
+}
+
+function applyStateChange(nextState) {
+  const prevState = currentState;
+  currentState = nextState;
+
+  if (currentRoute === "main" && !needsFullRerender(prevState, nextState)) {
+    if (patchMainView(prevState, nextState)) return;
+  }
+
+  render(currentRoute, currentDrillPath);
 }
 
 async function initialize() {
@@ -76,8 +163,7 @@ async function initialize() {
       if (areaName !== "local") return;
       if (!changes?.rv_gamifier_state) return;
 
-      currentState = changes.rv_gamifier_state.newValue ?? null;
-      render(currentRoute, currentDrillPath);
+      applyStateChange(changes.rv_gamifier_state.newValue ?? null);
     });
     hasStorageSubscription = true;
   }

@@ -3,9 +3,9 @@
 }
 
 .options-shell {
-  width: min(100%, 760px);
+  width: min(100%, 1080px);
   margin: 0 auto;
-  padding: 24px 18px 40px;
+  padding: 24px 28px 40px;
 }
 
 .options-panel {
@@ -70,6 +70,17 @@
   gap: 10px;
 }
 
+.options-reset-row {
+  display: flex;
+  justify-content: flex-end;
+  padding-top: 4px;
+}
+
+.options-reset-btn {
+  width: auto;
+  flex: 0 0 auto;
+}
+
 .menu-item--danger {
   background:
     linear-gradient(180deg, rgba(239, 68, 68, 0.16), rgba(255, 255, 255, 0.06)),
@@ -80,6 +91,21 @@
   background:
     linear-gradient(180deg, rgba(239, 68, 68, 0.24), rgba(255, 255, 255, 0.1)),
     rgba(255, 255, 255, 0.1);
+}
+
+select.settings-input {
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1l5 5 5-5' stroke='rgba(226,232,240,0.6)' stroke-width='1.5' fill='none' stroke-linecap='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  padding-right: 36px;
+}
+
+select.settings-input option {
+  background: #0b1d2a;
+  color: #f8fafc;
 }
 
 @media (max-width: 640px) {

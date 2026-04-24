@@ -9,7 +9,9 @@ window.RVPopupViews.main = function renderMainView(state) {
     getCurrentPageQuestionProgress,
     formatPathLabel,
     getLevelInfo,
-    getProfileName
+    getProfileName,
+    getActiveTitle,
+    getTitleTier
   } = window.RVPopupState;
   const timeSpent = formatTime(state?.timeSpentSeconds ?? 0);
   const achievements = state?.achievements ?? [];
@@ -22,40 +24,29 @@ window.RVPopupViews.main = function renderMainView(state) {
   const currentQuestionProgress = getCurrentPageQuestionProgress(state);
   const questionLabel = currentQuestionProgress
     ? `${currentQuestionProgress.completed} / ${currentQuestionProgress.total}`
-    : "0 / 0";
+    : "—";
   const questionMeta = currentQuestionProgress
     ? formatPathLabel(currentQuestionProgress.path)
     : "No current page tracked";
-  const heroTitle = profileName
-    ? `${profileName}, ${levelInfo.title}`
-    : levelInfo.title;
+  const activeTitle = getActiveTitle(state, levelInfo);
+  const titleTier = getTitleTier(activeTitle);
 
   return `
-    <header class="topbar">
-      <div>
-        <p class="eyebrow">Revision Village</p>
-        <h1>Progress Gamifier</h1>
-      </div>
-      <span class="sync-pill" id="sync-state">${state ? "Synced" : "Waiting"}</span>
+    <header class="topbar topbar--centered">
+      <h1>Progress Gamifier</h1>
+      <span class="sync-pill sync-pill--active" id="sync-state"><span class="sync-pill__dot"></span>${state ? "Active" : "Waiting"}</span>
     </header>
 
     <section class="view view--active" aria-label="Main menu">
       <section class="level-hero" aria-label="Progress overview">
         <div class="level-hero__halo"></div>
         <div class="level-hero__header">
-          <div>
-            <p class="eyebrow">Current Rank</p>
-            <h2>${heroTitle}</h2>
-          </div>
-          <div class="level-badge">
-            <span class="level-badge__label">Level</span>
-            <strong class="level-badge__value">${levelInfo.level}</strong>
-          </div>
+          <h2 class="level-hero__title level-hero__title--${titleTier}">${profileName ? `${profileName}, ` : ""}<span class="level-hero__title-name">${activeTitle}</span></h2>
         </div>
 
         <div class="level-progress">
           <div class="level-progress__track" aria-hidden="true">
-            <span class="level-progress__fill" style="width:${levelInfo.progressPercent}%"></span>
+            <span class="level-progress__fill" data-target="${levelInfo.progressPercent}" style="width:0%"></span>
           </div>
           <div class="level-progress__meta">
             <span>Progression logic pending</span>
@@ -68,20 +59,26 @@ window.RVPopupViews.main = function renderMainView(state) {
             <span class="level-chip__label">Next Title</span>
             <strong>${levelInfo.nextTitleLevel ? `Lvl ${levelInfo.nextTitleLevel} · ${levelInfo.nextTitle}` : levelInfo.nextTitle}</strong>
           </div>
+          <div class="level-badge">
+            <span class="level-badge__label">Level</span>
+            <strong class="level-badge__value">${levelInfo.level}</strong>
+          </div>
         </div>
       </section>
 
       <p class="lede">Track study time, streaks, ranks, skills, and achievements in one place.</p>
 
       <div class="stats" aria-label="Current stats">
-        <article class="stat">
-          <span class="label">Pages</span>
-          <strong id="visited-pages">${state?.visitedPages ?? 0}</strong>
-        </article>
-        <article class="stat stat--highlight stat--clickable" data-route="time-spent" role="button" tabindex="0">
+        ${levelInfo.level >= 5
+          ? `<article class="stat stat--highlight stat--clickable" data-route="time-spent" role="button" tabindex="0">
           <span class="label">Time ›</span>
           <strong id="time-spent">${timeSpent}</strong>
-        </article>
+        </article>`
+          : `<article class="stat stat--locked" title="Unlocks at Level 5">
+          <span class="label">Time 🔒</span>
+          <strong id="time-spent">${timeSpent}</strong>
+        </article>`
+        }
         <article class="stat">
           <span class="label">Badges</span>
           <strong id="achievement-count">${achievements.length}</strong>

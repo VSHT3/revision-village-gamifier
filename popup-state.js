@@ -140,9 +140,14 @@ function formatPathLabel(path) {
   return formatSegment(lastSegment);
 }
 
+function xpForLevel(level) {
+  return 100 + (level - 1) * 20;
+}
+
 function getLevelInfo(state) {
   const level = Math.max(1, Math.min(50, Number(state?.progression?.level) || 1));
-  const progressPercent = Math.max(0, Math.min(100, Number(state?.progression?.progressPercent) || 0));
+  const xp = Number(state?.progression?.xp) || 0;
+  const progressPercent = Math.max(0, Math.min(100, Math.round((xp / xpForLevel(level)) * 100)));
   const nextLevel = Math.min(50, level + 1);
 
   let title = LEVEL_TITLES[0].title;
@@ -164,6 +169,119 @@ function getLevelInfo(state) {
 
 function getProfileName(state) {
   return state?.profile?.name?.trim() || null;
+}
+
+const CHRONOS_OVERALL_TITLES = [
+  { title: "Hour Forger", seconds: 3600 },
+  { title: "Day Tamer", seconds: 10800 },
+  { title: "Epoch Keeper", seconds: 21600 },
+  { title: "Platinum Continuum", seconds: 43200 },
+  { title: "Onyx Ascendant", seconds: 86400 }
+];
+
+const CHRONOS_QUESTION_BANK_TITLES = [
+  { title: "Bank Initiate", seconds: 1800 },
+  { title: "Past Paper Hunter", seconds: 7200 },
+  { title: "Markscheme Tyrant", seconds: 18000 },
+  { title: "Platinum Examiner", seconds: 36000 },
+  { title: "Onyx Invigilator", seconds: 72000 }
+];
+
+const CHRONOS_SUBJECT_TITLES = [
+  { title: "Subject Scout", seconds: 1800 },
+  { title: "Subject Keeper", seconds: 7200 },
+  { title: "Chronos Lord", seconds: 18000 },
+  { title: "Platinum Savant", seconds: 36000 },
+  { title: "Onyx Oracle", seconds: 72000 }
+];
+
+const TITLE_TIERS = {
+  // Level titles
+  "Glassborn Novice": "glass",
+  "Focus Scribe": "bronze",
+  "Question Raider": "silver",
+  "Vault Runner": "silver",
+  "Chronicle Keeper": "gold",
+  "Momentum Baron": "gold",
+  "Streak Warden": "gold",
+  "Aether Scholar": "platinum",
+  "Mythic Solver": "platinum",
+  "Chronos Regent": "onyx",
+  "Revision Sovereign": "onyx",
+  // Overall time titles
+  "Hour Forger": "bronze",
+  "Day Tamer": "silver",
+  "Epoch Keeper": "gold",
+  "Platinum Continuum": "platinum",
+  "Onyx Ascendant": "onyx",
+  // QB titles
+  "Bank Initiate": "bronze",
+  "Past Paper Hunter": "silver",
+  "Markscheme Tyrant": "gold",
+  "Platinum Examiner": "platinum",
+  "Onyx Invigilator": "onyx",
+  // Subject titles
+  "Subject Scout": "bronze",
+  "Subject Keeper": "silver",
+  "Chronos Lord": "gold",
+  "Platinum Savant": "platinum",
+  "Onyx Oracle": "onyx"
+};
+
+function getTitleTier(title) {
+  return TITLE_TIERS[title] || "bronze";
+}
+
+function getAllAvailableTitles(state) {
+  const titles = [];
+  const level = Math.max(1, Math.min(50, Number(state?.progression?.level) || 1));
+
+  // Level-based titles — only unlocked if level reached
+  for (const entry of LEVEL_TITLES) {
+    titles.push({
+      title: entry.title,
+      source: `Level ${entry.minLevel}+`,
+      unlocked: level >= entry.minLevel,
+      tier: getTitleTier(entry.title)
+    });
+  }
+
+  // Time-based titles — check actual time to determine unlock
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
+  const totalSeconds = getRollupTime(pageTime);
+  const questionBankSeconds = getSectionTime(pageTime, "questionbank");
+
+  for (const milestone of CHRONOS_OVERALL_TITLES) {
+    titles.push({ title: milestone.title, source: "Overall time", unlocked: totalSeconds >= milestone.seconds, tier: getTitleTier(milestone.title) });
+  }
+  for (const milestone of CHRONOS_QUESTION_BANK_TITLES) {
+    titles.push({ title: milestone.title, source: "Question Bank", unlocked: questionBankSeconds >= milestone.seconds, tier: getTitleTier(milestone.title) });
+  }
+
+  const children = getChildren(pageTime);
+  for (const segment of children) {
+    const subjectSeconds = getRollupTime(pageTime, segment);
+    const label = formatSubjectName(segment);
+    for (const milestone of CHRONOS_SUBJECT_TITLES) {
+      if (subjectSeconds >= milestone.seconds) {
+        if (!titles.find((t) => t.title === milestone.title)) {
+          titles.push({ title: milestone.title, source: label, unlocked: true, tier: getTitleTier(milestone.title) });
+        }
+      }
+    }
+  }
+
+  return titles;
+}
+
+function getActiveTitle(state, levelInfo) {
+  const override = state?.profile?.titleOverride;
+  if (override) {
+    const allTitles = getAllAvailableTitles(state);
+    const found = allTitles.find((t) => t.title === override && t.unlocked);
+    if (found) return override;
+  }
+  return levelInfo ? levelInfo.title : LEVEL_TITLES[0].title;
 }
 
 async function loadState() {
@@ -191,6 +309,9 @@ window.RVPopupState = {
   formatPathLabel,
   getLevelInfo,
   getProfileName,
+  getTitleTier,
+  getAllAvailableTitles,
+  getActiveTitle,
   loadState,
   saveState
 };

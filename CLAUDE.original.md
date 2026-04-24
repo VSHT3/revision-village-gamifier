@@ -1,21 +1,20 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code (claude.ai/code) when working in this repo. And other AIs.
 
 ## Project Overview
 
-This is a **Chrome browser extension** (Manifest V3) that gamifies the [Revision Village](https://revisionvillage.com) learning platform by tracking study time, page visits, and unlocking achievements.
+**Chrome extension** (Manifest V3). Gamifies [Revision Village](https://revisionvillage.com) — tracks study time, page visits, unlocks achievements.
 
 ## Development Workflow
 
-No build step — the extension runs as plain vanilla JavaScript. To develop:
+No build step. Plain vanilla JavaScript. User knows how to develop (save, reload unpacked extension, refresh page). No need to remind unless specifically asked.
 
-1. Open `chrome://extensions` in Chrome
-2. Enable "Developer mode"
-3. Click "Load unpacked" and select this directory
-4. After editing files, click the reload icon on the extension card
+No npm, no bundler, no linter, no test suite.
 
-There are no npm packages, no bundler, no linter, and no test suite.
+To load unpacked extension: open `chrome://extensions`, enable Developer mode, select this directory. Reload: click reload button on extension card after edits.
+
+Validate changes manually: confirm no console errors, check `chrome.storage.local` updates when tracking runs, verify popup routes render correctly.
 
 ## Architecture
 
@@ -28,12 +27,14 @@ There are no npm packages, no bundler, no linter, and no test suite.
 | `content-script.js` | Injected on `revisionvillage.com` — all tracking and in-page UI |
 | `popup.html` / `popup.js` | Popup shell and single-page router |
 | `popup-state.js` | Chrome storage reads and helper formatters |
-| `popup.css` | Glassmorphism dark-theme styles for the popup |
+| `popup.css` | Glassmorphism dark-theme styles for popup |
 | `views/` | Pure functions returning HTML strings for each popup screen |
+
+Keep feature code close to the relevant runtime surface: popup UI in `views/`, page instrumentation in `content-script.js`.
 
 ### Data Flow
 
-All state lives in `chrome.storage.local` under the key `rv_gamifier_state`:
+All state in `chrome.storage.local` under key `rv_gamifier_state`:
 
 ```js
 {
@@ -48,18 +49,37 @@ All state lives in `chrome.storage.local` under the key `rv_gamifier_state`:
 }
 ```
 
-`content-script.js` writes state (flushed every 15 s and on page unload). `popup-state.js` reads state. The popup is read-only — it never writes.
+`content-script.js` writes state (flush every 15 s + on page unload). `popup-state.js` reads state. Popup read-only — never writes.
 
 ### Content Script Behavior
 
-- Tracks time only when the tab is visible (`visibilitychange` events)
-- Unlocks "focus-milestone" achievements at every 5-minute interval of cumulative study time
-- Queues achievement toast notifications and displays them sequentially
-- Detects extension context invalidation (handles extension reloads gracefully)
+- Tracks time only when tab visible (`visibilitychange` events)
+- Unlocks "focus-milestone" achievements every 5-min interval of cumulative study time
+- Queues achievement toast notifications, displays sequentially
+- Detects extension context invalidation (handles reloads gracefully)
 
 ### Popup Routing
 
-`popup.js` implements a minimal client-side router: it loads state once, then swaps the `#app` container's innerHTML based on which view is active. Views (`views/*.js`) are pure functions that accept state and return an HTML string.
+`popup.js` — minimal client-side router. Loads state once, swaps `#app` container's innerHTML by active view. Views (`views/*.js`) — pure functions, accept state, return HTML string.
+
+## Coding Style
+
+- 2-space indentation, semicolons
+- `camelCase` for variables, functions, and state fields
+- Descriptive file names matching runtime role (e.g. `time-spent.js`, `popup-state.js`)
+- Keep popup view modules pure: accept state, return HTML string
+- No formatter or linter — match surrounding code closely
+
+## Git Workflow
+
+- Branch: `git checkout -b feature-name`, make changes, commit, push, open PR on GitHub, merge on GitHub
+- Keep `master` stable — new work on branches, not directly on `master`
+- Prefer merging on GitHub unless work is tiny and intentionally solo
+- Do not commit generated output
+
+## Security
+
+Extension runs only on `revisionvillage.com`, uses `chrome.storage.local` under `rv_gamifier_state`. Don't broaden host permissions unless required. Popup code stays read-only unless a feature specifically needs writes.
 
 ## Planned but Not Yet Implemented
 

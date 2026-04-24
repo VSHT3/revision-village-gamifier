@@ -100,8 +100,6 @@ window.RVPopupViews.chronosLord = function renderChronosLordView(state) {
   } = window.RVPopupState;
 
   const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
-  const totalSeconds = getRollupTime(pageTime);
-  const questionBankSeconds = getSectionTime(pageTime, "questionbank");
   const subjects = getChildren(pageTime)
     .map((segment) => ({
       segment,
@@ -111,27 +109,17 @@ window.RVPopupViews.chronosLord = function renderChronosLordView(state) {
     .filter((subject) => subject.seconds > 0)
     .sort((left, right) => right.seconds - left.seconds);
 
-  const subjectSections = subjects.length > 0
+  const subjectButtons = subjects.length > 0
     ? subjects.map((subject) => `
-        <section class="section-stack" aria-label="${subject.label} achievements">
-          <div class="subpage-header">
-            <div>
-              <p class="eyebrow">Subject Time</p>
-              <h2>${subject.label}</h2>
-            </div>
-            <span class="sync-pill">${formatTime(subject.seconds)}</span>
-          </div>
-          <div class="badge-list">
-            ${renderMilestoneCards(subject.seconds, CHRONOS_SUBJECT_MILESTONES, formatTime)}
-          </div>
-        </section>
+        <button class="menu-item" type="button" data-route="chronos-subject" data-path="${subject.segment}">
+          <span>
+            <strong>${subject.label}</strong>
+            <em>${formatTime(subject.seconds)} tracked</em>
+          </span>
+          <span class="menu-item__chevron">›</span>
+        </button>
       `).join("")
-    : `
-      <article class="badge-card">
-        <span class="badge-card__title">No subject time yet</span>
-        <span class="badge-card__meta">Visit a Revision Village subject page to start this track.</span>
-      </article>
-    `;
+    : `<p class="status">No subject time recorded yet.</p>`;
 
   return `
     <header class="topbar">
@@ -142,40 +130,113 @@ window.RVPopupViews.chronosLord = function renderChronosLordView(state) {
       <button class="back-button" type="button" data-route="main">Home</button>
     </header>
 
-    <section class="view view--active" aria-label="Chronos Lord achievements">
+    <section class="view view--active" aria-label="Chronos Lord menu">
       <div class="subpage-header">
         <button class="back-button" type="button" data-route="achievements">Back</button>
       </div>
 
-      <p class="lede">Time-based achievements track total study, Question Bank focus, and subject dedication.</p>
+      <p class="lede">Select a track to view time-based achievement progress.</p>
 
-      <section class="section-stack" aria-label="Overall time achievements">
-        <div class="subpage-header">
-          <div>
-            <p class="eyebrow">Overall Time</p>
-            <h2>Across Revision Village</h2>
-          </div>
-          <span class="sync-pill">${formatTime(totalSeconds)}</span>
-        </div>
-        <div class="badge-list">
-          ${renderMilestoneCards(totalSeconds, CHRONOS_OVERALL_MILESTONES, formatTime)}
-        </div>
-      </section>
+      <nav class="menu" aria-label="Chronos Lord tracks">
+        <button class="menu-item" type="button" data-route="chronos-overall">
+          <span>
+            <strong>Overall</strong>
+            <em>Total time across all of Revision Village</em>
+          </span>
+          <span class="menu-item__chevron">›</span>
+        </button>
+        <button class="menu-item" type="button" data-route="chronos-questionbank">
+          <span>
+            <strong>Question Bank</strong>
+            <em>Focused practice session time</em>
+          </span>
+          <span class="menu-item__chevron">›</span>
+        </button>
+        ${subjectButtons}
+      </nav>
+    </section>
+  `;
+};
 
-      <section class="section-stack" aria-label="Question Bank achievements">
-        <div class="subpage-header">
-          <div>
-            <p class="eyebrow">Question Bank</p>
-            <h2>Focused Practice</h2>
-          </div>
-          <span class="sync-pill">${formatTime(questionBankSeconds)}</span>
-        </div>
-        <div class="badge-list">
-          ${renderMilestoneCards(questionBankSeconds, CHRONOS_QUESTION_BANK_MILESTONES, formatTime)}
-        </div>
-      </section>
+window.RVPopupViews.chronosOverall = function renderChronosOverallView(state) {
+  const { formatTime, getNormalizedPageTime, getRollupTime } = window.RVPopupState;
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
+  const totalSeconds = getRollupTime(pageTime);
 
-      ${subjectSections}
+  return `
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Chronos Lord</p>
+        <h1>Overall</h1>
+      </div>
+      <button class="back-button" type="button" data-route="main">Home</button>
+    </header>
+
+    <section class="view view--active" aria-label="Overall time achievements">
+      <div class="subpage-header">
+        <button class="back-button" type="button" data-route="chronos-lord">Back</button>
+        <span class="sync-pill">${formatTime(totalSeconds)}</span>
+      </div>
+      <p class="lede">Total study time tracked across all of Revision Village.</p>
+      <div class="badge-list">
+        ${renderMilestoneCards(totalSeconds, CHRONOS_OVERALL_MILESTONES, formatTime)}
+      </div>
+    </section>
+  `;
+};
+
+window.RVPopupViews.chronosQuestionbank = function renderChronosQuestionbankView(state) {
+  const { formatTime, getNormalizedPageTime, getSectionTime } = window.RVPopupState;
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
+  const questionBankSeconds = getSectionTime(pageTime, "questionbank");
+
+  return `
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Chronos Lord</p>
+        <h1>Question Bank</h1>
+      </div>
+      <button class="back-button" type="button" data-route="main">Home</button>
+    </header>
+
+    <section class="view view--active" aria-label="Question Bank achievements">
+      <div class="subpage-header">
+        <button class="back-button" type="button" data-route="chronos-lord">Back</button>
+        <span class="sync-pill">${formatTime(questionBankSeconds)}</span>
+      </div>
+      <p class="lede">Time spent in focused Question Bank practice sessions.</p>
+      <div class="badge-list">
+        ${renderMilestoneCards(questionBankSeconds, CHRONOS_QUESTION_BANK_MILESTONES, formatTime)}
+      </div>
+    </section>
+  `;
+};
+
+window.RVPopupViews.chronosSubject = function renderChronosSubjectView(state, options) {
+  const { formatTime, getNormalizedPageTime, getRollupTime, formatSubjectName } = window.RVPopupState;
+  const segment = options?.drillPath || "";
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
+  const subjectSeconds = getRollupTime(pageTime, segment);
+  const label = segment ? formatSubjectName(segment) : "Subject";
+
+  return `
+    <header class="topbar">
+      <div>
+        <p class="eyebrow">Chronos Lord</p>
+        <h1>${label}</h1>
+      </div>
+      <button class="back-button" type="button" data-route="main">Home</button>
+    </header>
+
+    <section class="view view--active" aria-label="${label} achievements">
+      <div class="subpage-header">
+        <button class="back-button" type="button" data-route="chronos-lord">Back</button>
+        <span class="sync-pill">${formatTime(subjectSeconds)}</span>
+      </div>
+      <p class="lede">Time dedicated to ${label} across Revision Village.</p>
+      <div class="badge-list">
+        ${renderMilestoneCards(subjectSeconds, CHRONOS_SUBJECT_MILESTONES, formatTime)}
+      </div>
     </section>
   `;
 };
