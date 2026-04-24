@@ -122,20 +122,50 @@ function needsFullRerender(prevState, nextState) {
   return false;
 }
 
+function triggerLevelUpBadgePulse(state) {
+  if (!state?.levelUpPending) return;
+  const badge = document.querySelector(".level-badge");
+  const fill = document.querySelector(".level-progress__fill");
+  if (!badge) return;
+
+  badge.classList.remove("rv-levelup-badge-pulse");
+  void badge.offsetWidth;
+  badge.classList.add("rv-levelup-badge-pulse");
+  badge.addEventListener("animationend", () => badge.classList.remove("rv-levelup-badge-pulse"), { once: true });
+
+  if (fill) {
+    fill.classList.remove("rv-levelup-fill-pulse");
+    void fill.offsetWidth;
+    fill.classList.add("rv-levelup-fill-pulse");
+    fill.addEventListener("animationend", () => fill.classList.remove("rv-levelup-fill-pulse"), { once: true });
+  }
+
+  chrome.storage.local.get("rv_gamifier_state", (result) => {
+    const s = result["rv_gamifier_state"] ?? {};
+    delete s.levelUpPending;
+    chrome.storage.local.set({ rv_gamifier_state: s });
+  });
+}
+
 function applyStateChange(nextState) {
   const prevState = currentState;
   currentState = nextState;
 
   if (currentRoute === "main" && !needsFullRerender(prevState, nextState)) {
-    if (patchMainView(prevState, nextState)) return;
+    if (patchMainView(prevState, nextState)) {
+      triggerLevelUpBadgePulse(nextState);
+      return;
+    }
   }
 
   render(currentRoute, currentDrillPath);
+  requestAnimationFrame(() => triggerLevelUpBadgePulse(nextState));
 }
 
 async function initialize() {
   currentState = await window.RVPopupState.loadState();
   render("main", null);
+  requestAnimationFrame(() => triggerLevelUpBadgePulse(currentState));
 
   const app = document.getElementById("app");
   if (app && !app.dataset.routeBindingReady) {

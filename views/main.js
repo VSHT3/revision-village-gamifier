@@ -30,6 +30,8 @@ window.RVPopupViews.main = function renderMainView(state) {
     : "No current page tracked";
   const activeTitle = getActiveTitle(state, levelInfo);
   const titleTier = getTitleTier(activeTitle);
+  const currentStreak = state?.streak?.currentStreak ?? 0;
+  const streakLabel = currentStreak > 0 ? `${currentStreak}d` : "—";
 
   return `
     <header class="topbar topbar--centered">
@@ -82,6 +84,10 @@ window.RVPopupViews.main = function renderMainView(state) {
         <article class="stat">
           <span class="label">Badges</span>
           <strong id="achievement-count">${achievements.length}</strong>
+        </article>
+        <article class="stat" title="${currentStreak > 0 ? `+${(currentStreak * 0.1).toFixed(1)}x XP multiplier` : "Complete questions daily to build streak"}">
+          <span class="label">Streak</span>
+          <strong id="streak-count">${streakLabel}</strong>
         </article>
         <article class="stat">
           <span class="label">Qn Bank</span>
