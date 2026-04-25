@@ -1296,7 +1296,7 @@
     });
     screen.querySelector(".rv-wc__dismiss").addEventListener("click", dismiss);
     screen.querySelector(".rv-wc__disable").addEventListener("click", () => {
-      sessionStorage.setItem("rv_gamifier_disabled", "1");
+      chrome.storage.local.set({ rv_gamifier_disabled: true });
       dismiss();
       if (typeof onDisable === "function") onDisable();
     });
@@ -1882,9 +1882,15 @@
 
   // src/content/index.js
   var welcomeShown = false;
+  var isRunning = false;
   async function initialize() {
     if (!isRevisionVillagePage()) return;
-    if (sessionStorage.getItem("rv_gamifier_disabled") === "1") return;
+    const disabledCheck = await new Promise((resolve) => {
+      chrome.storage.local.get("rv_gamifier_disabled", (r) => resolve(r.rv_gamifier_disabled === true));
+    });
+    if (disabledCheck) return;
+    if (isRunning) return;
+    isRunning = true;
     const state = await loadState();
     state.visitedPages += 1;
     state.lastSeenAt = (/* @__PURE__ */ new Date()).toISOString();
@@ -1942,6 +1948,7 @@
     const stopTracking = () => {
       if (stopped) return;
       stopped = true;
+      isRunning = false;
       if (flushTimer) window.clearInterval(flushTimer);
       if (questionPollTimer) window.clearInterval(questionPollTimer);
       if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
@@ -2009,5 +2016,18 @@
   }
   initialize().catch((error) => {
     console.error("Revision Village Gamifier content script failed:", error);
+  });
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || changes.rv_gamifier_disabled === void 0) return;
+    const nowDisabled = changes.rv_gamifier_disabled.newValue === true;
+    if (nowDisabled) {
+      if (typeof window.__rvGamifierStopTracking === "function") {
+        window.__rvGamifierStopTracking();
+      }
+    } else {
+      initialize().catch((error) => {
+        console.error("Revision Village Gamifier re-initialize failed:", error);
+      });
+    }
   });
 })();

@@ -1,6 +1,6 @@
 window.RVPopupViews = window.RVPopupViews || {};
 
-window.RVPopupViews.main = function renderMainView(state) {
+window.RVPopupViews.main = function renderMainView(state, opts) {
   const {
     formatTime,
     getTimeAchievements,
@@ -13,6 +13,7 @@ window.RVPopupViews.main = function renderMainView(state) {
     getActiveTitle,
     getTitleTier
   } = window.RVPopupState;
+  const isDisabled = opts?.isDisabled ?? false;
   const timeSpent = formatTime(state?.timeSpentSeconds ?? 0);
   const achievements = state?.achievements ?? [];
   const timeBadgeCount = getTimeAchievements(state).length;
@@ -36,7 +37,7 @@ window.RVPopupViews.main = function renderMainView(state) {
   return `
     <header class="topbar topbar--centered">
       <h1>Progress Gamifier</h1>
-      <span class="sync-pill sync-pill--active" id="sync-state"><span class="sync-pill__dot"></span>${state ? "Active" : "Waiting"}</span>
+      <span class="sync-pill${isDisabled ? " sync-pill--inactive" : ""}" id="sync-state" data-action="toggle-disabled" title="${isDisabled ? "Click to enable" : "Click to disable"}"><span class="sync-pill__dot"></span>${isDisabled ? "Inactive" : (state ? "Active" : "Waiting")}</span>
     </header>
 
     <section class="view view--active" aria-label="Main menu">

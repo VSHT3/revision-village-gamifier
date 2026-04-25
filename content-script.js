@@ -1165,13 +1165,19 @@ function attachGlassToastStyles() {
       line-height: 1.3;
       word-break: break-word;
     }
-    .rv-wc__dismiss {
+    .rv-wc__actions {
       position: absolute;
-      bottom: 8%;
+      bottom: 6%;
       left: 50%;
       transform: translateX(-50%);
       z-index: 2;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
       white-space: nowrap;
+    }
+    .rv-wc__dismiss {
       padding: 13px 36px;
       border-radius: 999px;
       border: 0;
@@ -1186,10 +1192,26 @@ function attachGlassToastStyles() {
     }
     .rv-wc__dismiss:hover {
       background: #ffffff;
-      transform: translateX(-50%) translateY(-2px);
+      transform: translateY(-2px);
     }
     .rv-wc__dismiss:active {
-      transform: translateX(-50%) translateY(0);
+      transform: translateY(0);
+    }
+    .rv-wc__disable {
+      padding: 7px 20px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.22);
+      background: transparent;
+      color: rgba(255, 255, 255, 0.5);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      font-family: inherit;
+      transition: color 150ms ease, border-color 150ms ease;
+    }
+    .rv-wc__disable:hover {
+      color: rgba(255, 255, 255, 0.8);
+      border-color: rgba(255, 255, 255, 0.4);
     }
   `;
 
@@ -1688,7 +1710,10 @@ function buildWelcomeScreen(state) {
         </div>
         ${bubbleHtml}
       </div>
-      <button class="rv-wc__dismiss" type="button">Let's go →</button>
+      <div class="rv-wc__actions">
+        <button class="rv-wc__dismiss" type="button">Let's go →</button>
+        <button class="rv-wc__disable" type="button">Disable for this session</button>
+      </div>
     </div>
   `;
 
@@ -1730,6 +1755,12 @@ function mountWelcomeScreen(screen) {
   });
 
   screen.querySelector(".rv-wc__dismiss").addEventListener("click", dismiss);
+
+  screen.querySelector(".rv-wc__disable").addEventListener("click", () => {
+    sessionStorage.setItem("rv_gamifier_disabled", "1");
+    dismiss();
+    stopTrackingOnContextLoss();
+  });
 
   screen.addEventListener("click", (e) => {
     if (e.target === screen) dismiss();
@@ -1934,6 +1965,7 @@ async function updateTimeSpent(state, elapsedMs, { force = false } = {}) {
 
 async function initialize() {
   if (!isRevisionVillagePage()) return;
+  if (sessionStorage.getItem("rv_gamifier_disabled") === "1") return;
 
   const state = await loadState();
   state.visitedPages += 1;

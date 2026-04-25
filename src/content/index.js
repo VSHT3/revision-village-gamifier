@@ -12,10 +12,17 @@ import { syncQuestionProgress, attachToggleClickListeners } from "./tracking/que
 import { updateTimeSpent } from "./tracking/time.js";
 
 let welcomeShown = false;
+let isRunning = false;
 
 async function initialize() {
   if (!isRevisionVillagePage()) return;
-  if (sessionStorage.getItem("rv_gamifier_disabled") === "1") return;
+
+  const disabledCheck = await new Promise((resolve) => {
+    chrome.storage.local.get("rv_gamifier_disabled", (r) => resolve(r.rv_gamifier_disabled === true));
+  });
+  if (disabledCheck) return;
+  if (isRunning) return;
+  isRunning = true;
 
   const state = await loadState();
   state.visitedPages += 1;
@@ -83,6 +90,7 @@ async function initialize() {
   const stopTracking = () => {
     if (stopped) return;
     stopped = true;
+    isRunning = false;
     if (flushTimer) window.clearInterval(flushTimer);
     if (questionPollTimer) window.clearInterval(questionPollTimer);
     if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
@@ -157,4 +165,18 @@ async function initialize() {
 
 initialize().catch((error) => {
   console.error("Revision Village Gamifier content script failed:", error);
+});
+
+chrome.storage.onChanged.addListener((changes, areaName) => {
+  if (areaName !== "local" || changes.rv_gamifier_disabled === undefined) return;
+  const nowDisabled = changes.rv_gamifier_disabled.newValue === true;
+  if (nowDisabled) {
+    if (typeof window.__rvGamifierStopTracking === "function") {
+      window.__rvGamifierStopTracking();
+    }
+  } else {
+    initialize().catch((error) => {
+      console.error("Revision Village Gamifier re-initialize failed:", error);
+    });
+  }
 });

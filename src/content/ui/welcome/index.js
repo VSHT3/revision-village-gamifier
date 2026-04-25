@@ -178,7 +178,7 @@ export function mountWelcomeScreen(screen, { onDisable = null } = {}) {
   screen.querySelector(".rv-wc__dismiss").addEventListener("click", dismiss);
 
   screen.querySelector(".rv-wc__disable").addEventListener("click", () => {
-    sessionStorage.setItem("rv_gamifier_disabled", "1");
+    chrome.storage.local.set({ rv_gamifier_disabled: true });
     dismiss();
     if (typeof onDisable === "function") onDisable();
   });
