@@ -8,9 +8,12 @@ const ROUTE_VIEW_MAP = {
   "time-spent": "timeSpent"
 };
 
+const RV_DISABLED_KEY = "rv_gamifier_disabled";
+
 let currentRoute = "main";
 let currentDrillPath = null;
 let currentState = null;
+let currentDisabled = false;
 let hasStorageSubscription = false;
 
 function getRenderer(route) {
@@ -26,7 +29,7 @@ function render(route = currentRoute, drillPath = currentDrillPath) {
 
   if (!app || typeof renderer !== "function") return;
 
-  app.innerHTML = renderer(currentState, { drillPath });
+  app.innerHTML = renderer(currentState, { drillPath, isDisabled: currentDisabled });
   animateProgressFill(app);
 }
 
@@ -44,6 +47,20 @@ function animateProgressFill(root) {
 function setText(id, text) {
   const el = document.getElementById(id);
   if (el && el.textContent !== text) el.textContent = text;
+}
+
+function updateSyncPill() {
+  const syncPill = document.getElementById("sync-state");
+  if (!syncPill) return;
+  const label = currentDisabled ? "Inactive" : (currentState ? "Active" : "Waiting");
+  syncPill.classList.toggle("sync-pill--inactive", currentDisabled);
+  syncPill.title = currentDisabled ? "Click to enable" : "Click to disable";
+  const textNode = syncPill.lastChild;
+  if (textNode && textNode.nodeType === Node.TEXT_NODE) {
+    if (textNode.textContent !== label) textNode.textContent = label;
+  } else {
+    syncPill.textContent = label;
+  }
 }
 
 function patchMainView(prevState, nextState) {
@@ -85,16 +102,7 @@ function patchMainView(prevState, nextState) {
     }
   }
 
-  const syncPill = document.getElementById("sync-state");
-  if (syncPill) {
-    const label = nextState ? "Active" : "Waiting";
-    const textNode = syncPill.lastChild;
-    if (textNode && textNode.nodeType === Node.TEXT_NODE) {
-      if (textNode.textContent !== label) textNode.textContent = label;
-    } else if (syncPill.textContent !== label) {
-      syncPill.textContent = label;
-    }
-  }
+  updateSyncPill();
 
   const progressFill = root.querySelector(".level-progress__fill");
   const progressPct = root.querySelector(".level-progress__meta strong");
@@ -122,20 +130,55 @@ function needsFullRerender(prevState, nextState) {
   return false;
 }
 
+function triggerLevelUpBadgePulse(state) {
+  if (!state?.levelUpPending) return;
+  const badge = document.querySelector(".level-badge");
+  const fill = document.querySelector(".level-progress__fill");
+  if (!badge) return;
+
+  badge.classList.remove("rv-levelup-badge-pulse");
+  void badge.offsetWidth;
+  badge.classList.add("rv-levelup-badge-pulse");
+  badge.addEventListener("animationend", () => badge.classList.remove("rv-levelup-badge-pulse"), { once: true });
+
+  if (fill) {
+    fill.classList.remove("rv-levelup-fill-pulse");
+    void fill.offsetWidth;
+    fill.classList.add("rv-levelup-fill-pulse");
+    fill.addEventListener("animationend", () => fill.classList.remove("rv-levelup-fill-pulse"), { once: true });
+  }
+
+  chrome.storage.local.get("rv_gamifier_state", (result) => {
+    const s = result["rv_gamifier_state"] ?? {};
+    delete s.levelUpPending;
+    chrome.storage.local.set({ rv_gamifier_state: s });
+  });
+}
+
 function applyStateChange(nextState) {
   const prevState = currentState;
   currentState = nextState;
 
   if (currentRoute === "main" && !needsFullRerender(prevState, nextState)) {
-    if (patchMainView(prevState, nextState)) return;
+    if (patchMainView(prevState, nextState)) {
+      triggerLevelUpBadgePulse(nextState);
+      return;
+    }
   }
 
   render(currentRoute, currentDrillPath);
+  requestAnimationFrame(() => triggerLevelUpBadgePulse(nextState));
 }
 
 async function initialize() {
-  currentState = await window.RVPopupState.loadState();
+  const [stateResult, disabledResult] = await Promise.all([
+    window.RVPopupState.loadState(),
+    chrome.storage.local.get(RV_DISABLED_KEY)
+  ]);
+  currentState = stateResult;
+  currentDisabled = disabledResult[RV_DISABLED_KEY] === true;
   render("main", null);
+  requestAnimationFrame(() => triggerLevelUpBadgePulse(currentState));
 
   const app = document.getElementById("app");
   if (app && !app.dataset.routeBindingReady) {
@@ -151,6 +194,14 @@ async function initialize() {
         return;
       }
 
+      if (target.dataset.action === "toggle-disabled") {
+        event.preventDefault();
+        currentDisabled = !currentDisabled;
+        chrome.storage.local.set({ [RV_DISABLED_KEY]: currentDisabled });
+        updateSyncPill();
+        return;
+      }
+
       event.preventDefault();
       const path = target.dataset.path || null;
       render(target.dataset.route || "main", path);
@@ -161,6 +212,10 @@ async function initialize() {
   if (!hasStorageSubscription) {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local") return;
+      if (changes?.[RV_DISABLED_KEY] !== undefined) {
+        currentDisabled = changes[RV_DISABLED_KEY].newValue === true;
+        updateSyncPill();
+      }
       if (!changes?.rv_gamifier_state) return;
 
       applyStateChange(changes.rv_gamifier_state.newValue ?? null);

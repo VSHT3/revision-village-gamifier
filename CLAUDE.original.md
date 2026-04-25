@@ -1,88 +1,131 @@
 # CLAUDE.md
 
-Guidance for Claude Code (claude.ai/code) when working in this repo. And other AIs.
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
 ## Project Overview
 
-**Chrome extension** (Manifest V3). Gamifies [Revision Village](https://revisionvillage.com) — tracks study time, page visits, unlocks achievements.
+Chrome extension (Manifest V3). Gamifies [Revision Village](https://revisionvillage.com) — tracks study time, question completions, XP, levels, achievements, and streaks.
 
-## Development Workflow
+## Build
 
-No build step. Plain vanilla JavaScript. User knows how to develop (save, reload unpacked extension, refresh page). No need to remind unless specifically asked.
+```bash
+npm run build   # bundle src/content/index.js → dist/content-script.js
+npm run watch   # same, rebuild on file change
+```
 
-No npm, no bundler, no linter, no test suite.
+Bundler: esbuild. Output: IIFE, chrome112 target. After build, reload the unpacked extension at `chrome://extensions`.
 
-To load unpacked extension: open `chrome://extensions`, enable Developer mode, select this directory. Reload: click reload button on extension card after edits.
-
-Validate changes manually: confirm no console errors, check `chrome.storage.local` updates when tracking runs, verify popup routes render correctly.
+No linter, no test suite. Validate manually: no console errors, `chrome.storage.local` updates, popup routes render, welcome screen and popups appear.
 
 ## Architecture
 
 ### Extension Components
 
-| File | Role |
-|------|------|
-| `manifest.json` | Extension config — permissions, content script injection, popup |
-| `background.js` | Service worker (minimal init only) |
-| `content-script.js` | Injected on `revisionvillage.com` — all tracking and in-page UI |
-| `popup.html` / `popup.js` | Popup shell and single-page router |
-| `popup-state.js` | Chrome storage reads and helper formatters |
+| File/Dir | Role |
+|----------|------|
+| `manifest.json` | Permissions, content script (`dist/content-script.js`), popup |
+| `background.js` | Service worker — minimal init only |
+| `src/content/` | Content script source modules (see below) |
+| `dist/content-script.js` | Built output injected into revisionvillage.com pages |
+| `popup.html` / `popup.js` | Popup shell and client-side router |
+| `popup-state.js` | `chrome.storage.local` reads + helper formatters for popup |
 | `popup.css` | Glassmorphism dark-theme styles for popup |
-| `views/` | Pure functions returning HTML strings for each popup screen |
+| `views/` | Pure functions `(state, opts?) → HTML string` for each popup screen |
 
-Keep feature code close to the relevant runtime surface: popup UI in `views/`, page instrumentation in `content-script.js`.
+### Content Script Module Tree
+
+```
+src/content/
+├── index.js                    # initialize() + stopTracking — entry point only
+├── constants.js                # RV_STORAGE_KEY, intervals, MAX_LEVEL, selectors
+├── utils/
+│   ├── errors.js               # isInvalidatedError(), stopTrackingOnContextLoss()
+│   └── url.js                  # isRevisionVillagePage(), getLeafPath(), parseAnalyticsAttrs()
+├── state/
+│   ├── schema.js               # defaultState(), normalizeState(), syncStateInPlace()
+│   └── storage.js              # loadState(), saveState() — chrome.storage.local
+├── tracking/
+│   ├── streak.js               # updateStreak()
+│   ├── time.js                 # updateTimeSpent() — 15s flush + milestone checks
+│   └── questions.js            # syncQuestionProgress(), attachToggleClickListeners(), snapshots
+├── gamification/
+│   ├── xp.js                   # xpForLevel(), calcXP(), isMaxXP(), awardXP(), saveDifficultyRating()
+│   ├── achievements.js         # renderAchievementPanel(), pumpAchievementToastQueue(), getMilestoneCount()
+│   └── levelup.js              # onLevelUp(), pulseLevelBadge(), getLevelUpTier(), showLevelUpOverlay()
+└── ui/
+    ├── styles.js               # attachGlassToastStyles() — single CSS injection, all in-page styles
+    ├── toast.js                # buildGlassToast(), mountGlassToast()
+    ├── badge.js                # renderBadge() — "RV Gamifier active" fixed badge
+    ├── difficulty-popup.js     # buildDifficultyPopup(), mountDifficultyPopup(), showDifficultyPopup(), isDifficultyPopupActive()
+    └── welcome/
+        ├── index.js            # buildWelcomeScreen(), mountWelcomeScreen() — returns dismiss fn
+        └── helpers.js          # timeSince(), formatTimeWc(), getTopSubject(), WC_DEER
+```
 
 ### Data Flow
 
-All state in `chrome.storage.local` under key `rv_gamifier_state`:
+Single source of truth: `chrome.storage.local["rv_gamifier_state"]`.
 
 ```js
 {
-  version: 1,
-  visitedPages: number,
-  timeSpentMs: number,
-  timeSpentSeconds: number,
-  lastSeenAt: ISO string,
+  version, visitedPages, timeSpentMs, timeSpentSeconds, lastSeenAt,
   achievements: [{ id, type, title, unlockedAt }],
-  ranks: [],      // scaffolded, not implemented
-  skills: []      // scaffolded, not implemented
+  progression: { level, xp, progressPercent },
+  streak: { currentStreak, lastStreakDate, longestStreak },
+  pageTime: { [leafPath]: ms },
+  pageQuestionProgress: { [leafPath]: { completed, total, updatedAt } },
+  questionDifficulty: { [questionKey]: { rating, understood, firstTry, xp, ratedAt } },
+  levelUpPending: bool,   // set by awardXP, cleared by popup after badge pulse
+  profile: { name, titleOverride },
+  ranks: [], skills: []   // scaffolded, not implemented
 }
 ```
 
-`content-script.js` writes state (flush every 15 s + on page unload). `popup-state.js` reads state. Popup read-only — never writes.
+Content script writes state (flush every 15s + on page unload/hide). `popup-state.js` reads state. Popup is read-only except clearing `levelUpPending`.
 
-### Content Script Behavior
+### Key Behaviors
 
-- Tracks time only when tab visible (`visibilitychange` events)
-- Unlocks "focus-milestone" achievements every 5-min interval of cumulative study time
-- Queues achievement toast notifications, displays sequentially
-- Detects extension context invalidation (handles reloads gracefully)
+**Time tracking:** Pauses when tab hidden (`visibilitychange`). Flushes on `pagehide`/`beforeunload`. `updateTimeSpent` checks milestone thresholds and queues achievement toasts.
 
-### Popup Routing
+**Question tracking:** `MutationObserver` + 2s poll + click capture on `[data-analytics-name="toggleQuestionCompletion"]`. Detects toggle from incomplete→complete, shows difficulty popup after 220ms debounce.
 
-`popup.js` — minimal client-side router. Loads state once, swaps `#app` container's innerHTML by active view. Views (`views/*.js`) — pure functions, accept state, return HTML string.
+**XP/leveling:** `calcXP(difficulty, understood, firstTry, streak)` → `awardXP` → `onLevelUp` if level increased. Level-up: always sets `levelUpPending` (popup pulses badge next open); every 5 levels shows fullscreen overlay with tier-scaled particles.
+
+**Achievement toasts:** Queued via `achievementToastQueue`. `pumpAchievementToastQueue` gates on `isDifficultyPopupActive()` — toasts wait until difficulty popup closes.
+
+**Welcome screen:** Shows once per `initialize()` call (not per session). "Disable for this session" sets `sessionStorage["rv_gamifier_disabled"]` → `initialize()` exits immediately on subsequent page loads in same tab.
+
+**CSS injection:** `attachGlassToastStyles()` is idempotent (guards on `#rv-gamifier-panel-style`). Call it before any UI mount. All in-page styles live here — do not inject styles elsewhere.
+
+### Popup Architecture
+
+`popup.js` — minimal router. Loads state once via `RVPopupState.loadState()`, swaps `#app` innerHTML on route change. `patchMainView` does surgical DOM updates to avoid full re-renders on live storage changes. `needsFullRerender` triggers full re-render on level/achievement changes. `triggerLevelUpBadgePulse` fires on load and every `applyStateChange` if `levelUpPending` is set.
+
+### Dependency Rules
+
+- `ui/*` modules must not import from `tracking/*` or `gamification/*`
+- `gamification/achievements.js` may import `isDifficultyPopupActive()` from `ui/difficulty-popup.js` (read-only getter — not circular)
+- `ui/difficulty-popup.js` takes `saveDifficultyRating` and `onAfterDismiss` as call-time parameters (injected from `index.js`) — avoids circular imports
+- `index.js` is the only file that wires everything together
 
 ## Coding Style
 
-- 2-space indentation, semicolons
-- `camelCase` for variables, functions, and state fields
-- Descriptive file names matching runtime role (e.g. `time-spent.js`, `popup-state.js`)
-- Keep popup view modules pure: accept state, return HTML string
-- No formatter or linter — match surrounding code closely
+- 2-space indentation, semicolons, `camelCase`
+- Popup view modules (`views/*.js`): pure functions, `(state, opts?) → HTML string`
+- No formatter or linter — match surrounding code exactly
 
 ## Git Workflow
 
-- Branch: `git checkout -b feature-name`, make changes, commit, push, open PR on GitHub, merge on GitHub
-- Keep `master` stable — new work on branches, not directly on `master`
-- Prefer merging on GitHub unless work is tiny and intentionally solo
-- Do not commit generated output
+- Feature branches → PR on GitHub → merge on GitHub
+- `main` branch stays stable
+- `dist/content-script.js` IS committed (extension loads it directly)
+- `node_modules/` is not committed
 
 ## Security
 
-Extension runs only on `revisionvillage.com`, uses `chrome.storage.local` under `rv_gamifier_state`. Don't broaden host permissions unless required. Popup code stays read-only unless a feature specifically needs writes.
+Extension matches only `*://*.revisionvillage.com/*`. Storage key is `rv_gamifier_state`. Popup stays read-only. Don't broaden host permissions without strong reason.
 
-## Planned but Not Yet Implemented
+## Planned / Scaffolded but Not Implemented
 
-- Ranks and skills systems (storage keys exist, no logic)
-- Calendar / streak tracking
+- Ranks and skills systems (`ranks`, `skills` keys exist in state)
 - Achievement types beyond `focus-milestone`
