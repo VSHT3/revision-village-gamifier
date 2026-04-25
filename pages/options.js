@@ -54,6 +54,14 @@ function renderSummary(state) {
       <span>Visited Pages</span>
       <strong>${state?.visitedPages ?? 0}</strong>
     </article>
+    <article class="options-summary__item">
+      <span>Braincells</span>
+      <strong>${window.RVPopupState.getBraincells(state)} BC</strong>
+    </article>
+    <article class="options-summary__item">
+      <span>Qn Shields</span>
+      <strong>${window.RVPopupState.getQuestionStreakShields(state)}</strong>
+    </article>
   `;
 }
 
@@ -181,6 +189,8 @@ async function resetTrackedProgress() {
   nextState.pageQuestionProgress = {};
   nextState.questionDifficulty = {};
   nextState.progression = { level: 1, xp: 0, progressPercent: 0 };
+  nextState.economy = { braincells: 0 };
+  nextState.inventory = { questionStreakShields: 0 };
 
   await window.RVPopupState.saveState(nextState);
   render(nextState);

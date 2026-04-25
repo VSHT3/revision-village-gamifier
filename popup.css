@@ -196,6 +196,14 @@ h2 {
   justify-content: center;
 }
 
+.topbar__lede {
+  margin-top: 7px;
+  max-width: 34ch;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
 .sync-pill {
   flex: 0 0 auto;
   display: inline-flex;
@@ -308,6 +316,12 @@ h2 {
   letter-spacing: -0.04em;
   word-break: break-word;
   overflow-wrap: break-word;
+}
+
+.level-hero__profile-prefix {
+  display: inline-block;
+  margin-right: 0.35em;
+  color: rgba(248, 250, 252, 0.92);
 }
 
 .level-hero__title--glass .level-hero__title-name {
@@ -480,6 +494,7 @@ h2 {
 }
 
 .level-progress__meta {
+  justify-content: end;
   font-size: 11px;
   color: rgba(226, 232, 240, 0.74);
 }
@@ -616,6 +631,12 @@ h2 {
   gap: 10px;
 }
 
+.menu-row {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
 .menu-item {
   display: flex;
   align-items: center;
@@ -636,6 +657,18 @@ h2 {
   transform: translateY(-1px);
   background: rgba(255, 255, 255, 0.12);
   border-color: rgba(255, 255, 255, 0.16);
+}
+
+.menu-item--compact {
+  align-items: center;
+  justify-content: center;
+  min-height: 46px;
+  padding: 10px 12px;
+  text-align: center;
+}
+
+.menu-item--compact .menu-item__chevron {
+  font-size: 14px;
 }
 
 .menu-item--static {

@@ -1,0 +1,68 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Revision Village Gamifier Shop</title>
+    <link rel="stylesheet" href="../popup.css" />
+    <link rel="stylesheet" href="shop.css" />
+  </head>
+  <body class="shop-body">
+    <main class="shop-shell" aria-label="Revision Village Gamifier shop">
+      <section class="glass-panel shop-panel">
+        <div class="rv-bg-lights" aria-hidden="true">
+          <span class="rv-bg-blob rv-bg-blob--a"></span>
+          <span class="rv-bg-blob rv-bg-blob--b"></span>
+          <span class="rv-bg-blob rv-bg-blob--c"></span>
+        </div>
+
+        <div class="shop-layout">
+          <header class="topbar">
+            <div>
+              <p class="eyebrow">Revision Village</p>
+              <h1>Shop</h1>
+            </div>
+            <span class="sync-pill" id="shop-sync-state">Loading</span>
+          </header>
+
+          <section class="shop-hero" aria-label="Shop overview">
+            <div class="shop-hero__content">
+              <p class="eyebrow">Storefront</p>
+              <h2>Upgrade your study loadout</h2>
+              <p class="lede">
+                Spend Braincells on protection items and future cosmetics. Question Streak Shields
+                are live; the rest of the stock stays in preview until its effects are wired.
+              </p>
+            </div>
+            <div class="shop-wallet" id="shop-wallet" aria-label="Shop wallet"></div>
+          </section>
+
+          <section class="shop-content" aria-label="Shop catalog">
+            <section class="shop-inventory" aria-label="Available items">
+              <div class="shop-section-header">
+                <div>
+                  <p class="eyebrow">Inventory</p>
+                  <h2>Featured Stock</h2>
+                </div>
+                <span class="shop-stock-pill">QSS live</span>
+              </div>
+              <div class="shop-grid" id="shop-catalog"></div>
+            </section>
+
+            <aside class="shop-counter" aria-label="Shop counter">
+              <div class="shop-section-header">
+                <div>
+                  <p class="eyebrow">Counter</p>
+                  <h2>Checkout</h2>
+                </div>
+              </div>
+              <div class="shop-counter__body" id="shop-counter"></div>
+            </aside>
+          </section>
+        </div>
+      </section>
+    </main>
+    <script src="../popup-state.js"></script>
+    <script src="shop.js"></script>
+  </body>
+</html>

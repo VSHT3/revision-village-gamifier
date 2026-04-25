@@ -3,25 +3,26 @@ window.RVPopupViews = window.RVPopupViews || {};
 window.RVPopupViews.main = function renderMainView(state, opts) {
   const {
     formatTime,
-    getTimeAchievements,
     getNormalizedPageTime,
     getSectionTime,
     getCurrentPageQuestionProgress,
     formatPathLabel,
     getLevelInfo,
     getProfileName,
+    getBraincells,
+    getQuestionStreakShields,
     getActiveTitle,
     getTitleTier
   } = window.RVPopupState;
   const isDisabled = opts?.isDisabled ?? false;
   const timeSpent = formatTime(state?.timeSpentSeconds ?? 0);
   const achievements = state?.achievements ?? [];
-  const timeBadgeCount = getTimeAchievements(state).length;
   const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
   const qbSeconds = getSectionTime(pageTime, "questionbank");
   const fcSeconds = getSectionTime(pageTime, "flashcards");
   const levelInfo = getLevelInfo(state);
   const profileName = getProfileName(state);
+  const braincells = getBraincells(state);
   const currentQuestionProgress = getCurrentPageQuestionProgress(state);
   const questionLabel = currentQuestionProgress
     ? `${currentQuestionProgress.completed} / ${currentQuestionProgress.total}`
@@ -33,10 +34,18 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
   const titleTier = getTitleTier(activeTitle);
   const currentStreak = state?.streak?.currentStreak ?? 0;
   const streakLabel = currentStreak > 0 ? `${currentStreak}d` : "—";
+  const questionStreak = state?.questionStreak?.current ?? 0;
+  const questionStreakLabel = questionStreak > 0 ? `${questionStreak}` : "—";
+  const questionStreakShields = getQuestionStreakShields(state);
+  const questionStreakMult = questionStreak > 0 ? `${(1 + questionStreak * 0.1).toFixed(1)}x XP` : "First try = streak";
+  const questionStreakTitle = `${questionStreakMult}${questionStreakShields > 0 ? ` · ${questionStreakShields} shield${questionStreakShields === 1 ? "" : "s"}` : ""}`;
 
   return `
-    <header class="topbar topbar--centered">
-      <h1>Progress Gamifier</h1>
+    <header class="topbar">
+      <div>
+        <h1>Progress Gamifier</h1>
+        <p class="topbar__lede">Track study time, streaks, ranks, skills, and achievements in one place.</p>
+      </div>
       <span class="sync-pill${isDisabled ? " sync-pill--inactive" : ""}" id="sync-state" data-action="toggle-disabled" title="${isDisabled ? "Click to enable" : "Click to disable"}"><span class="sync-pill__dot"></span>${isDisabled ? "Inactive" : (state ? "Active" : "Waiting")}</span>
     </header>
 
@@ -44,7 +53,7 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
       <section class="level-hero" aria-label="Progress overview">
         <div class="level-hero__halo"></div>
         <div class="level-hero__header">
-          <h2 class="level-hero__title level-hero__title--${titleTier}">${profileName ? `${profileName}, ` : ""}<span class="level-hero__title-name">${activeTitle}</span></h2>
+          <h2 class="level-hero__title level-hero__title--${titleTier}">${profileName ? `<span class="level-hero__profile-prefix">${profileName},</span>` : ""}<span class="level-hero__title-name">${activeTitle}</span></h2>
         </div>
 
         <div class="level-progress">
@@ -52,15 +61,14 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
             <span class="level-progress__fill" data-target="${levelInfo.progressPercent}" style="width:0%"></span>
           </div>
           <div class="level-progress__meta">
-            <span>Progression logic pending</span>
             <strong>${levelInfo.progressPercent}%</strong>
           </div>
         </div>
 
         <div class="level-hero__footer">
           <div class="level-chip level-chip--muted">
-            <span class="level-chip__label">Next Title</span>
-            <strong>${levelInfo.nextTitleLevel ? `Lvl ${levelInfo.nextTitleLevel} · ${levelInfo.nextTitle}` : levelInfo.nextTitle}</strong>
+            <span class="level-chip__label">Braincells</span>
+            <strong id="braincells-balance">${braincells} BC</strong>
           </div>
           <div class="level-badge">
             <span class="level-badge__label">Level</span>
@@ -68,8 +76,6 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
           </div>
         </div>
       </section>
-
-      <p class="lede">Track study time, streaks, ranks, skills, and achievements in one place.</p>
 
       <div class="stats" aria-label="Current stats">
         ${levelInfo.level >= 5
@@ -89,6 +95,10 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
         <article class="stat" title="${currentStreak > 0 ? `+${(currentStreak * 0.1).toFixed(1)}x XP multiplier` : "Complete questions daily to build streak"}">
           <span class="label">Streak</span>
           <strong id="streak-count">${streakLabel}</strong>
+        </article>
+        <article class="stat" id="question-streak-stat" title="${questionStreakTitle}">
+          <span class="label">Qn Streak</span>
+          <strong id="question-streak-count">${questionStreakLabel}</strong>
         </article>
         <article class="stat">
           <span class="label">Qn Bank</span>
@@ -110,21 +120,19 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
         <button class="menu-item" type="button" data-route="achievements">
           <span>
             <strong>Achievements</strong>
-            <em>${timeBadgeCount} time badge${timeBadgeCount === 1 ? "" : "s"} unlocked</em>
           </span>
         </button>
-        <button class="menu-item" type="button" data-action="open-options">
-          <span>
+        <div class="menu-row">
+          <button class="menu-item menu-item--compact" type="button" data-action="open-shop">
+            <strong>Shop</strong>
+            <span class="menu-item__chevron">↗</span>
+          </button>
+          <button class="menu-item menu-item--compact" type="button" data-action="open-options">
             <strong>Settings</strong>
-            <em>${profileName ? `Name set to ${profileName}` : "Choose your display name"} · Opens a full settings page</em>
-          </span>
-          <span class="menu-item__chevron">↗</span>
-        </button>
+            <span class="menu-item__chevron">↗</span>
+          </button>
+        </div>
       </nav>
-
-      <p class="status" id="status-message">
-        ${state ? `Synced from Revision Village. Last seen: ${state.lastSeenAt ? new Date(state.lastSeenAt).toLocaleString() : "unknown"}.` : "No Revision Village activity has been recorded yet."}
-      </p>
     </section>
   `;
 };

@@ -6,6 +6,7 @@ import { loadState, saveState } from "./state/storage.js";
 import { renderBadge } from "./ui/badge.js";
 import { buildWelcomeScreen, mountWelcomeScreen } from "./ui/welcome/index.js";
 import { showDifficultyPopup } from "./ui/difficulty-popup.js";
+import { playExtensionSound } from "./utils/audio.js";
 import { pumpAchievementToastQueue } from "./gamification/achievements.js";
 import { saveDifficultyRating } from "./gamification/xp.js";
 import { syncQuestionProgress, attachToggleClickListeners } from "./tracking/questions.js";
@@ -87,7 +88,24 @@ async function initialize() {
 
   const removeToggleListeners = attachToggleClickListeners(state, () => stopped, showDiff);
 
-  const stopTracking = () => {
+  const breakQuestionStreak = async () => {
+    if ((state.questionStreak?.current ?? 0) <= 0) return;
+    state.inventory = state.inventory ?? { questionStreakShields: 0 };
+    if ((state.inventory.questionStreakShields ?? 0) > 0) {
+      state.inventory.questionStreakShields -= 1;
+      state.questionStreak = {
+        ...(state.questionStreak ?? {}),
+        protectedAt: new Date().toISOString()
+      };
+      await saveState(state);
+      return;
+    }
+    state.questionStreak = { ...(state.questionStreak ?? {}), current: 0 };
+    playExtensionSound("lost streak.mp3", 0.5);
+    await saveState(state);
+  };
+
+  const stopTracking = ({ resetQuestionStreak = true } = {}) => {
     if (stopped) return;
     stopped = true;
     isRunning = false;
@@ -101,6 +119,13 @@ async function initialize() {
     document.removeEventListener("visibilitychange", handleVisibilityChange);
     window.removeEventListener("pagehide", handlePageHide);
     window.removeEventListener("beforeunload", handlePageHide);
+    if (resetQuestionStreak) {
+      breakQuestionStreak().catch((error) => {
+        if (!isInvalidatedError(error)) {
+          console.error("Revision Village Gamifier question streak reset failed:", error);
+        }
+      });
+    }
   };
   window.__rvGamifierStopTracking = stopTracking;
 
@@ -137,8 +162,9 @@ async function initialize() {
   const handlePageHide = async () => {
     try {
       await flushTime({ force: true });
+      await breakQuestionStreak();
     } finally {
-      stopTracking();
+      stopTracking({ resetQuestionStreak: false });
     }
   };
 

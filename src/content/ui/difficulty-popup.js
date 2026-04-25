@@ -55,7 +55,7 @@ export function buildDifficultyPopup() {
   return popup;
 }
 
-export function mountDifficultyPopup(popup, { onSubmit, onSkip, streak = 0, onAfterDismiss = null }) {
+export function mountDifficultyPopup(popup, { onSubmit, onSkip, questionStreak = 0, dayStreak = 0, onAfterDismiss = null }) {
   attachGlassToastStyles();
   difficultyPopupActive = true;
 
@@ -99,7 +99,7 @@ export function mountDifficultyPopup(popup, { onSubmit, onSkip, streak = 0, onAf
     const difficulty = Number(slider.value);
     const understood = getToggleState("understood");
     const firstTry = getToggleState("firsttry");
-    const { base, multiplier, total } = calcXP(difficulty, understood, firstTry, streak);
+    const { base, dayStreakMult, questionStreakMult, total } = calcXP(difficulty, understood, firstTry, questionStreak, dayStreak);
     const max = isMaxXP(difficulty, understood, firstTry);
 
     xpDisplay.textContent = total;
@@ -108,9 +108,7 @@ export function mountDifficultyPopup(popup, { onSubmit, onSkip, streak = 0, onAf
 
     const formulaEl = popup.querySelector(".rv-diff__xp-formula");
     if (formulaEl) {
-      formulaEl.textContent = streak > 0
-        ? `${base} × ${multiplier.toFixed(1)}x streak`
-        : `base XP`;
+      formulaEl.textContent = `${base} x ${dayStreakMult.toFixed(1)} (days) x ${questionStreakMult.toFixed(1)} (questions) = ${total} XP`;
     }
 
     xpDisplay.classList.remove("rv-diff__xp-pop");
@@ -167,7 +165,7 @@ export function mountDifficultyPopup(popup, { onSubmit, onSkip, streak = 0, onAf
     const rating = Number(slider.value);
     const understood = getToggleState("understood");
     const firstTry = getToggleState("firsttry");
-    const { total: xp } = calcXP(rating, understood, firstTry, streak);
+    const { total: xp } = calcXP(rating, understood, firstTry, questionStreak, dayStreak);
     dismiss(() => onSubmit({ rating, understood, firstTry, xp }));
   });
 
@@ -188,7 +186,8 @@ export function showDifficultyPopup(questionKey, state, { saveDifficultyRating, 
       await saveDifficultyRating(questionKey, payload, state);
     },
     onSkip: () => {},
-    streak: state.streak?.currentStreak ?? 0,
+    questionStreak: state.questionStreak?.current ?? 0,
+    dayStreak: state.streak?.currentStreak ?? 0,
     onAfterDismiss
   });
 }

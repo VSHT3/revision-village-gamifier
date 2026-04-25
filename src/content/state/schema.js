@@ -16,7 +16,10 @@ export function defaultState() {
     pageQuestionProgress: {},
     questionDifficulty: {},
     progression: { level: 1, xp: 0, progressPercent: 0 },
-    streak: { currentStreak: 0, lastStreakDate: null, longestStreak: 0 }
+    economy: { braincells: 0 },
+    inventory: { questionStreakShields: 0 },
+    streak: { currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
+    questionStreak: { current: 0 }
   };
 }
 
@@ -37,7 +40,10 @@ export function normalizeState(snapshot) {
     pageTime: { ...(source.pageTime ?? {}) },
     pageQuestionProgress: { ...(source.pageQuestionProgress ?? {}) },
     questionDifficulty: { ...(source.questionDifficulty ?? {}) },
-    streak: { ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 }, ...(source.streak ?? {}) }
+    economy: { ...{ braincells: 0 }, ...(source.economy ?? {}) },
+    inventory: { ...{ questionStreakShields: 0 }, ...(source.inventory ?? {}) },
+    streak: { ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 }, ...(source.streak ?? {}) },
+    questionStreak: { ...{ current: 0 }, ...(source.questionStreak ?? {}) }
   };
 }
 

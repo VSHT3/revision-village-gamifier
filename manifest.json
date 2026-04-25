@@ -28,6 +28,15 @@
       "run_at": "document_idle"
     }
   ],
+  "web_accessible_resources": [
+    {
+      "resources": ["levelup.mp3", "lost streak.mp3"],
+      "matches": [
+        "*://*.revisionvillage.com/*",
+        "*://revisionvillage.com/*"
+      ]
+    }
+  ],
   "background": {
     "service_worker": "background.js"
   }

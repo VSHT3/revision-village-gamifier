@@ -29,6 +29,14 @@ export async function saveState(state) {
         ...(latest.questionDifficulty ?? {}),
         ...(state.questionDifficulty ?? {})
       },
+      economy: {
+        ...(latest.economy ?? {}),
+        ...(state.economy ?? {})
+      },
+      inventory: {
+        ...(latest.inventory ?? {}),
+        ...(state.inventory ?? {})
+      },
       streak: {
         ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
         ...(latest.streak ?? {}),
