@@ -24,7 +24,7 @@
         "*://*.revisionvillage.com/*",
         "*://revisionvillage.com/*"
       ],
-      "js": ["content-script.js"],
+      "js": ["dist/content-script.js"],
       "run_at": "document_idle"
     }
   ],
