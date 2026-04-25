@@ -31,6 +31,7 @@ No linter, no test suite. Validate manually: no console errors, `chrome.storage.
 | `popup-state.js` | `chrome.storage.local` reads + helper formatters for popup |
 | `popup.css` | Glassmorphism dark-theme styles for popup |
 | `views/` | Pure functions `(state, opts?) → HTML string` for each popup screen |
+| `pages/` | Standalone extension pages (`options.html`, `shop.html`) that reuse `popup-state.js` + shared visual primitives |
 
 ### Content Script Module Tree
 
@@ -76,12 +77,14 @@ Single source of truth: `chrome.storage.local["rv_gamifier_state"]`.
   pageQuestionProgress: { [leafPath]: { completed, total, updatedAt } },
   questionDifficulty: { [questionKey]: { rating, understood, firstTry, xp, ratedAt } },
   levelUpPending: bool,   // set by awardXP, cleared by popup after badge pulse
+  economy: { braincells }, // +1 BC per level gained
+  inventory: { questionStreakShields },
   profile: { name, titleOverride },
   ranks: [], skills: []   // scaffolded, not implemented
 }
 ```
 
-Content script writes state (flush every 15s + on page unload/hide). `popup-state.js` reads state. Popup read-only except clearing `levelUpPending`.
+Content script writes state (flush every 15s + on page unload/hide). `popup-state.js` reads state. Popup and standalone extension pages stay read-only except options/testing controls and clearing `levelUpPending`.
 
 ### Key Behaviors
 
@@ -99,7 +102,7 @@ Content script writes state (flush every 15s + on page unload/hide). `popup-stat
 
 ### Popup Architecture
 
-`popup.js` — minimal router. Loads state once via `RVPopupState.loadState()`, swaps `#app` innerHTML on route change. `patchMainView` does surgical DOM updates to avoid full re-renders on live storage changes. `needsFullRerender` triggers full re-render on level/achievement changes. `triggerLevelUpBadgePulse` fires on load and every `applyStateChange` if `levelUpPending` set.
+`popup.js` — minimal router. Loads state once via `RVPopupState.loadState()`, swaps `#app` innerHTML on route change. `patchMainView` does surgical DOM updates to avoid full re-renders on live storage changes. `needsFullRerender` triggers full re-render on level/achievement changes. `triggerLevelUpBadgePulse` fires on load and every `applyStateChange` if `levelUpPending` set. Main-menu actions may also open standalone extension pages under `pages/` for wider layouts.
 
 ### Dependency Rules
 

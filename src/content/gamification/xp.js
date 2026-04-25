@@ -1,18 +1,21 @@
 import { MAX_LEVEL } from "../constants.js";
 import { onLevelUp } from "./levelup.js";
+import { playExtensionSound } from "../utils/audio.js";
 
 export function xpForLevel(level) {
   // Each level needs 100 + (level-1)*20 XP. Level 1→2 = 100, Level 10→11 = 280, Level 49→50 = 1060.
   return 100 + (level - 1) * 20;
 }
 
-export function calcXP(difficulty, understood, firstTry, streak = 0) {
-  let xp = Math.round(difficulty * 20);
-  if (firstTry) xp = Math.round(xp * 1.5);
-  if (!understood) xp = Math.floor(xp / 2);
-  xp = Math.max(1, xp);
-  const multiplier = 1 + streak * 0.1;
-  return { base: xp, multiplier, total: Math.round(xp * multiplier) };
+export function calcXP(difficulty, understood, firstTry, questionStreak = 0, dayStreak = 0) {
+  let base = Math.round(difficulty * 20);
+  if (firstTry) base = Math.round(base * 1.5);
+  if (!understood) base = Math.floor(base / 2);
+  base = Math.max(1, base);
+  const dayStreakMult = 1 + dayStreak * 0.1;
+  const questionStreakMult = 1 + questionStreak * 0.1;
+  const total = Math.round(base * dayStreakMult * questionStreakMult);
+  return { base, dayStreakMult, questionStreakMult, total, questionStreak, dayStreak };
 }
 
 export function isMaxXP(difficulty, understood, firstTry) {
@@ -40,6 +43,9 @@ export async function awardXP(xp, state) {
   };
 
   if (level > previousLevel) {
+    const levelsGained = level - previousLevel;
+    state.economy = state.economy ?? { braincells: 0 };
+    state.economy.braincells = Math.max(0, Number(state.economy.braincells) || 0) + levelsGained;
     onLevelUp(previousLevel, level, state);
   }
 }
@@ -47,6 +53,19 @@ export async function awardXP(xp, state) {
 export async function saveDifficultyRating(questionKey, { rating, understood, firstTry, xp }, state, saveStateFn) {
   state.questionDifficulty = state.questionDifficulty ?? {};
   state.questionDifficulty[questionKey] = { rating, understood, firstTry, xp, ratedAt: new Date().toISOString() };
+
+  state.questionStreak = state.questionStreak ?? { current: 0 };
+  state.inventory = state.inventory ?? { questionStreakShields: 0 };
+  if (firstTry) {
+    state.questionStreak.current += 1;
+  } else if ((state.questionStreak.current ?? 0) > 0 && (state.inventory.questionStreakShields ?? 0) > 0) {
+    state.inventory.questionStreakShields -= 1;
+    state.questionStreak.protectedAt = new Date().toISOString();
+  } else {
+    state.questionStreak.current = 0;
+    playExtensionSound("lost streak.mp3", 0.5);
+  }
+
   await awardXP(xp, state);
   return saveStateFn(state);
 }

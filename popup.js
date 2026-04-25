@@ -75,7 +75,9 @@ function patchMainView(prevState, nextState) {
     getNormalizedPageTime,
     getSectionTime,
     getCurrentPageQuestionProgress,
-    formatPathLabel
+    formatPathLabel,
+    getBraincells,
+    getQuestionStreakShields
   } = window.RVPopupState;
 
   const progress = getCurrentPageQuestionProgress(nextState);
@@ -86,12 +88,22 @@ function patchMainView(prevState, nextState) {
   setText("question-page-label", `Current page: ${questionMeta}`);
   setText("time-spent", formatTime(nextState?.timeSpentSeconds ?? 0));
   setText("achievement-count", String(nextState?.achievements?.length ?? 0));
+  setText("braincells-balance", `${getBraincells(nextState)} BC`);
+
+  const qs = nextState?.questionStreak?.current ?? 0;
+  setText("question-streak-count", qs > 0 ? `${qs}` : "—");
+  const qsStatEl = document.getElementById("question-streak-stat");
+  if (qsStatEl) {
+    const shields = getQuestionStreakShields(nextState);
+    const streakTitle = qs > 0 ? `${(1 + qs * 0.1).toFixed(1)}x XP` : "First try = streak";
+    qsStatEl.title = `${streakTitle}${shields > 0 ? ` · ${shields} shield${shields === 1 ? "" : "s"}` : ""}`;
+  }
 
   const pageTime = getNormalizedPageTime(nextState?.pageTime ?? {});
   const statSlots = root.querySelectorAll(".stats .stat");
-  if (statSlots.length >= 6) {
-    const qbStrong = statSlots[3].querySelector("strong");
-    const fcStrong = statSlots[4].querySelector("strong");
+  if (statSlots.length >= 7) {
+    const qbStrong = statSlots[4].querySelector("strong");
+    const fcStrong = statSlots[5].querySelector("strong");
     if (qbStrong) {
       const next = formatTime(getSectionTime(pageTime, "questionbank"));
       if (qbStrong.textContent !== next) qbStrong.textContent = next;
@@ -170,6 +182,10 @@ function applyStateChange(nextState) {
   requestAnimationFrame(() => triggerLevelUpBadgePulse(nextState));
 }
 
+function openExtensionPage(path) {
+  chrome.tabs.create({ url: chrome.runtime.getURL(path) });
+}
+
 async function initialize() {
   const [stateResult, disabledResult] = await Promise.all([
     window.RVPopupState.loadState(),
@@ -191,6 +207,12 @@ async function initialize() {
       if (target.dataset.action === "open-options") {
         event.preventDefault();
         chrome.runtime.openOptionsPage();
+        return;
+      }
+
+      if (target.dataset.action === "open-shop") {
+        event.preventDefault();
+        openExtensionPage("pages/shop.html");
         return;
       }
 

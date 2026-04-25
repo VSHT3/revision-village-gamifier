@@ -56,7 +56,10 @@
       pageQuestionProgress: {},
       questionDifficulty: {},
       progression: { level: 1, xp: 0, progressPercent: 0 },
-      streak: { currentStreak: 0, lastStreakDate: null, longestStreak: 0 }
+      economy: { braincells: 0 },
+      inventory: { questionStreakShields: 0 },
+      streak: { currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
+      questionStreak: { current: 0 }
     };
   }
   function normalizeState(snapshot) {
@@ -75,7 +78,10 @@
       pageTime: { ...source.pageTime ?? {} },
       pageQuestionProgress: { ...source.pageQuestionProgress ?? {} },
       questionDifficulty: { ...source.questionDifficulty ?? {} },
-      streak: { ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 }, ...source.streak ?? {} }
+      economy: { ...{ braincells: 0 }, ...source.economy ?? {} },
+      inventory: { ...{ questionStreakShields: 0 }, ...source.inventory ?? {} },
+      streak: { ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 }, ...source.streak ?? {} },
+      questionStreak: { ...{ current: 0 }, ...source.questionStreak ?? {} }
     };
   }
   function syncStateInPlace(target, snapshot) {
@@ -113,6 +119,14 @@
         questionDifficulty: {
           ...latest.questionDifficulty ?? {},
           ...state.questionDifficulty ?? {}
+        },
+        economy: {
+          ...latest.economy ?? {},
+          ...state.economy ?? {}
+        },
+        inventory: {
+          ...latest.inventory ?? {},
+          ...state.inventory ?? {}
         },
         streak: {
           ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
@@ -1313,15 +1327,28 @@
     return dismiss;
   }
 
+  // src/content/utils/audio.js
+  function playExtensionSound(fileName, volume = 0.55) {
+    if (typeof chrome === "undefined" || !chrome.runtime?.getURL) return;
+    const audio = new Audio(chrome.runtime.getURL(fileName));
+    audio.volume = volume;
+    audio.play().catch(() => {
+    });
+  }
+
   // src/content/gamification/levelup.js
   function onLevelUp(prevLevel, newLevel, state) {
     pulseLevelBadge(state);
+    playLevelUpSound();
     if (newLevel % 5 === 0) {
       showLevelUpOverlay(newLevel);
     }
   }
   function pulseLevelBadge(state) {
     state.levelUpPending = true;
+  }
+  function playLevelUpSound() {
+    playExtensionSound("levelup.mp3", 0.55);
   }
   function getLevelUpTier(level) {
     if (level >= 50) return {
@@ -1435,13 +1462,15 @@
   function xpForLevel(level) {
     return 100 + (level - 1) * 20;
   }
-  function calcXP(difficulty, understood, firstTry, streak = 0) {
-    let xp = Math.round(difficulty * 20);
-    if (firstTry) xp = Math.round(xp * 1.5);
-    if (!understood) xp = Math.floor(xp / 2);
-    xp = Math.max(1, xp);
-    const multiplier = 1 + streak * 0.1;
-    return { base: xp, multiplier, total: Math.round(xp * multiplier) };
+  function calcXP(difficulty, understood, firstTry, questionStreak = 0, dayStreak = 0) {
+    let base = Math.round(difficulty * 20);
+    if (firstTry) base = Math.round(base * 1.5);
+    if (!understood) base = Math.floor(base / 2);
+    base = Math.max(1, base);
+    const dayStreakMult = 1 + dayStreak * 0.1;
+    const questionStreakMult = 1 + questionStreak * 0.1;
+    const total = Math.round(base * dayStreakMult * questionStreakMult);
+    return { base, dayStreakMult, questionStreakMult, total, questionStreak, dayStreak };
   }
   function isMaxXP(difficulty, understood, firstTry) {
     return difficulty === 5 && understood && firstTry;
@@ -1464,12 +1493,26 @@
       progressPercent: Math.round(totalXP / xpForLevel(level) * 100)
     };
     if (level > previousLevel) {
+      const levelsGained = level - previousLevel;
+      state.economy = state.economy ?? { braincells: 0 };
+      state.economy.braincells = Math.max(0, Number(state.economy.braincells) || 0) + levelsGained;
       onLevelUp(previousLevel, level, state);
     }
   }
   async function saveDifficultyRating(questionKey, { rating, understood, firstTry, xp }, state, saveStateFn) {
     state.questionDifficulty = state.questionDifficulty ?? {};
     state.questionDifficulty[questionKey] = { rating, understood, firstTry, xp, ratedAt: (/* @__PURE__ */ new Date()).toISOString() };
+    state.questionStreak = state.questionStreak ?? { current: 0 };
+    state.inventory = state.inventory ?? { questionStreakShields: 0 };
+    if (firstTry) {
+      state.questionStreak.current += 1;
+    } else if ((state.questionStreak.current ?? 0) > 0 && (state.inventory.questionStreakShields ?? 0) > 0) {
+      state.inventory.questionStreakShields -= 1;
+      state.questionStreak.protectedAt = (/* @__PURE__ */ new Date()).toISOString();
+    } else {
+      state.questionStreak.current = 0;
+      playExtensionSound("lost streak.mp3", 0.5);
+    }
     await awardXP(xp, state);
     return saveStateFn(state);
   }
@@ -1524,7 +1567,7 @@
   `;
     return popup;
   }
-  function mountDifficultyPopup(popup, { onSubmit, onSkip, streak = 0, onAfterDismiss = null }) {
+  function mountDifficultyPopup(popup, { onSubmit, onSkip, questionStreak = 0, dayStreak = 0, onAfterDismiss = null }) {
     attachGlassToastStyles();
     difficultyPopupActive = true;
     const slider = popup.querySelector(".rv-diff__slider");
@@ -1560,14 +1603,14 @@
       const difficulty = Number(slider.value);
       const understood = getToggleState("understood");
       const firstTry = getToggleState("firsttry");
-      const { base, multiplier, total } = calcXP(difficulty, understood, firstTry, streak);
+      const { base, dayStreakMult, questionStreakMult, total } = calcXP(difficulty, understood, firstTry, questionStreak, dayStreak);
       const max = isMaxXP(difficulty, understood, firstTry);
       xpDisplay.textContent = total;
       const fontSize = 18 + Math.min(total, 150) / 150 * 22;
       xpDisplay.style.fontSize = `${fontSize.toFixed(1)}px`;
       const formulaEl = popup.querySelector(".rv-diff__xp-formula");
       if (formulaEl) {
-        formulaEl.textContent = streak > 0 ? `${base} \xD7 ${multiplier.toFixed(1)}x streak` : `base XP`;
+        formulaEl.textContent = `${base} x ${dayStreakMult.toFixed(1)} (days) x ${questionStreakMult.toFixed(1)} (questions) = ${total} XP`;
       }
       xpDisplay.classList.remove("rv-diff__xp-pop");
       void xpDisplay.offsetWidth;
@@ -1616,7 +1659,7 @@
       const rating = Number(slider.value);
       const understood = getToggleState("understood");
       const firstTry = getToggleState("firsttry");
-      const { total: xp } = calcXP(rating, understood, firstTry, streak);
+      const { total: xp } = calcXP(rating, understood, firstTry, questionStreak, dayStreak);
       dismiss(() => onSubmit({ rating, understood, firstTry, xp }));
     });
     skipBtn.addEventListener("click", () => dismiss(onSkip));
@@ -1635,7 +1678,8 @@
       },
       onSkip: () => {
       },
-      streak: state.streak?.currentStreak ?? 0,
+      questionStreak: state.questionStreak?.current ?? 0,
+      dayStreak: state.streak?.currentStreak ?? 0,
       onAfterDismiss
     });
   }
@@ -1945,7 +1989,23 @@
       onAfterDismiss: pumpAchievementToastQueue
     });
     const removeToggleListeners = attachToggleClickListeners(state, () => stopped, showDiff);
-    const stopTracking = () => {
+    const breakQuestionStreak = async () => {
+      if ((state.questionStreak?.current ?? 0) <= 0) return;
+      state.inventory = state.inventory ?? { questionStreakShields: 0 };
+      if ((state.inventory.questionStreakShields ?? 0) > 0) {
+        state.inventory.questionStreakShields -= 1;
+        state.questionStreak = {
+          ...state.questionStreak ?? {},
+          protectedAt: (/* @__PURE__ */ new Date()).toISOString()
+        };
+        await saveState(state);
+        return;
+      }
+      state.questionStreak = { ...state.questionStreak ?? {}, current: 0 };
+      playExtensionSound("lost streak.mp3", 0.5);
+      await saveState(state);
+    };
+    const stopTracking = ({ resetQuestionStreak = true } = {}) => {
       if (stopped) return;
       stopped = true;
       isRunning = false;
@@ -1959,6 +2019,13 @@
       document.removeEventListener("visibilitychange", handleVisibilityChange);
       window.removeEventListener("pagehide", handlePageHide);
       window.removeEventListener("beforeunload", handlePageHide);
+      if (resetQuestionStreak) {
+        breakQuestionStreak().catch((error) => {
+          if (!isInvalidatedError(error)) {
+            console.error("Revision Village Gamifier question streak reset failed:", error);
+          }
+        });
+      }
     };
     window.__rvGamifierStopTracking = stopTracking;
     const flushTime = async ({ force = false } = {}) => {
@@ -1991,8 +2058,9 @@
     const handlePageHide = async () => {
       try {
         await flushTime({ force: true });
+        await breakQuestionStreak();
       } finally {
-        stopTracking();
+        stopTracking({ resetQuestionStreak: false });
       }
     };
     document.addEventListener("visibilitychange", handleVisibilityChange);

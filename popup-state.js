@@ -171,6 +171,14 @@ function getProfileName(state) {
   return state?.profile?.name?.trim() || null;
 }
 
+function getBraincells(state) {
+  return Math.max(0, Number(state?.economy?.braincells) || 0);
+}
+
+function getQuestionStreakShields(state) {
+  return Math.max(0, Number(state?.inventory?.questionStreakShields) || 0);
+}
+
 const CHRONOS_OVERALL_TITLES = [
   { title: "Hour Forger", seconds: 3600 },
   { title: "Day Tamer", seconds: 10800 },
@@ -309,6 +317,8 @@ window.RVPopupState = {
   formatPathLabel,
   getLevelInfo,
   getProfileName,
+  getBraincells,
+  getQuestionStreakShields,
   getTitleTier,
   getAllAvailableTitles,
   getActiveTitle,

@@ -1,7 +1,9 @@
 import { attachGlassToastStyles } from "../ui/styles.js";
+import { playExtensionSound } from "../utils/audio.js";
 
 export function onLevelUp(prevLevel, newLevel, state) {
   pulseLevelBadge(state);
+  playLevelUpSound();
   if (newLevel % 5 === 0) {
     showLevelUpOverlay(newLevel);
   }
@@ -9,6 +11,10 @@ export function onLevelUp(prevLevel, newLevel, state) {
 
 export function pulseLevelBadge(state) {
   state.levelUpPending = true;
+}
+
+export function playLevelUpSound() {
+  playExtensionSound("levelup.mp3", 0.55);
 }
 
 export function getLevelUpTier(level) {
