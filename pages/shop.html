@@ -28,10 +28,10 @@
           <section class="shop-hero" aria-label="Shop overview">
             <div class="shop-hero__content">
               <p class="eyebrow">Storefront</p>
-              <h2>Upgrade your study loadout</h2>
+              <h2>Spend your Braincells</h2>
               <p class="lede">
-                Spend Braincells on protection items and future cosmetics. Question Streak Shields
-                are live; the rest of the stock stays in preview until its effects are wired.
+                You earn 1 Braincell per level gained. The Question Streak Shield is the only item
+                that currently does anything; everything else is clearly marked as coming soon.
               </p>
             </div>
             <div class="shop-wallet" id="shop-wallet" aria-label="Shop wallet"></div>
@@ -42,9 +42,9 @@
               <div class="shop-section-header">
                 <div>
                   <p class="eyebrow">Inventory</p>
-                  <h2>Featured Stock</h2>
+                  <h2>Stock</h2>
                 </div>
-                <span class="shop-stock-pill">QSS live</span>
+                <span class="shop-stock-pill">1 item live</span>
               </div>
               <div class="shop-grid" id="shop-catalog"></div>
             </section>
@@ -57,11 +57,13 @@
                 </div>
               </div>
               <div class="shop-counter__body" id="shop-counter"></div>
+              <p class="shop-action-status" id="shop-action-status" data-tone="neutral">Select stock to inspect or buy.</p>
             </aside>
           </section>
         </div>
       </section>
     </main>
+    <script src="../dist/rv-core.js"></script>
     <script src="../popup-state.js"></script>
     <script src="shop.js"></script>
   </body>

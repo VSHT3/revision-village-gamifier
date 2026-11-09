@@ -1,20 +1,39 @@
+import { attachStyles } from "./styles.js";
+
+const BADGE_ID = "rv-gamifier-badge";
+const PULSE_CLASS = "rv-levelup-badge-pulse";
+
+let pulseTimer = null;
+
 export function renderBadge() {
-  if (document.getElementById("rv-gamifier-badge")) return;
+  if (document.getElementById(BADGE_ID)) return;
+  attachStyles();
 
   const badge = document.createElement("div");
-  badge.id = "rv-gamifier-badge";
+  badge.id = BADGE_ID;
   badge.textContent = "RV Gamifier active";
-  badge.style.position = "fixed";
-  badge.style.bottom = "16px";
-  badge.style.right = "16px";
-  badge.style.zIndex = "2147483647";
-  badge.style.padding = "10px 12px";
-  badge.style.borderRadius = "999px";
-  badge.style.background = "rgba(17, 24, 39, 0.94)";
-  badge.style.color = "#fff";
-  badge.style.fontFamily = "system-ui, sans-serif";
-  badge.style.fontSize = "12px";
-  badge.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.18)";
-  badge.style.pointerEvents = "none";
   document.documentElement.appendChild(badge);
+}
+
+export function removeBadge() {
+  if (pulseTimer !== null) {
+    window.clearTimeout(pulseTimer);
+    pulseTimer = null;
+  }
+  document.getElementById(BADGE_ID)?.remove();
+}
+
+export function pulseBadge() {
+  const badge = document.getElementById(BADGE_ID);
+  if (!badge) return;
+
+  if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+  badge.classList.remove(PULSE_CLASS);
+  // Force a reflow so the animation restarts on repeated level-ups.
+  void badge.offsetWidth;
+  badge.classList.add(PULSE_CLASS);
+  pulseTimer = window.setTimeout(() => {
+    pulseTimer = null;
+    document.getElementById(BADGE_ID)?.classList.remove(PULSE_CLASS);
+  }, 900);
 }

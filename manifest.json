@@ -1,10 +1,22 @@
 {
   "manifest_version": 3,
   "name": "Revision Village Progress Gamifier",
-  "version": "0.1.0",
-  "description": "A browser extension to gamify Revision Village progress with achievements, ranks, skills, and time tracking.",
+  "version": "0.2.0",
+  "description": "Adds achievements, XP, ranks, subtopic skills, streaks and study-time tracking to Revision Village.",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "action": {
-    "default_title": "Revision Village Gamifier"
+    "default_title": "Revision Village Gamifier",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   },
   "options_ui": {
     "page": "pages/options.html",
@@ -30,7 +42,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["levelup.mp3", "lost streak.mp3"],
+      "resources": ["levelup.mp3", "lost-streak.mp3"],
       "matches": [
         "*://*.revisionvillage.com/*",
         "*://revisionvillage.com/*"
@@ -38,6 +50,7 @@
     }
   ],
   "background": {
-    "service_worker": "background.js"
+    "service_worker": "dist/background.js",
+    "type": "module"
   }
 }

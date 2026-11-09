@@ -1002,3 +1002,251 @@ h2 {
     transition: none;
   }
 }
+
+/* ------------------------------------------------- rank + daily goal ---- */
+
+.rank-strip {
+  position: relative;
+  z-index: 1;
+  margin-top: 12px;
+  display: grid;
+  gap: 7px;
+}
+
+.rank-strip__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rank-chip {
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.08);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.rank-chip--bronze {
+  border-color: rgba(214, 130, 84, 0.5);
+  color: #f7b07a;
+}
+
+.rank-chip--silver {
+  border-color: rgba(226, 232, 240, 0.38);
+  color: #e2e8f0;
+}
+
+.rank-chip--gold {
+  border-color: rgba(255, 220, 120, 0.6);
+  color: #ffe27a;
+}
+
+.rank-chip--platinum {
+  border-color: rgba(181, 221, 255, 0.52);
+  color: #d6f1ff;
+}
+
+.rank-chip--onyx {
+  border-color: rgba(94, 234, 212, 0.4);
+  color: #67e8f9;
+}
+
+.rank-strip__next {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rank-strip__track {
+  height: 6px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.rank-strip__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, rgba(142, 227, 255, 0.8), rgba(55, 211, 194, 0.9));
+  transition: width 600ms ease;
+}
+
+.daily-goal {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 14px;
+  border-radius: 22px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.daily-goal__ring {
+  flex: 0 0 auto;
+  position: relative;
+  width: 62px;
+  height: 62px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: conic-gradient(
+    var(--accent) calc(var(--ring-percent, 0) * 1%),
+    rgba(255, 255, 255, 0.1) 0
+  );
+}
+
+.daily-goal__ring::after {
+  content: "";
+  position: absolute;
+  inset: 6px;
+  border-radius: 50%;
+  background: rgba(9, 16, 28, 0.86);
+}
+
+.daily-goal__ring-value {
+  position: relative;
+  z-index: 1;
+  font-size: 16px;
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+
+.daily-goal__ring-value small {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--muted);
+}
+
+.daily-goal__body {
+  min-width: 0;
+  display: grid;
+  gap: 3px;
+}
+
+.daily-goal__body strong {
+  font-size: 14px;
+}
+
+/* ------------------------------------------------------------- stats ---- */
+
+button.stat {
+  width: 100%;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+}
+
+.stat--wide {
+  grid-column: 1 / -1;
+}
+
+.stat__sub {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+/* ------------------------------------------------------------ skills ---- */
+
+.skill-group {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border-radius: 20px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.skill-group__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.skill-group__head strong {
+  font-size: 14px;
+}
+
+.skill-group__head span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skill-row {
+  display: grid;
+  gap: 5px;
+  padding: 10px 11px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.05);
+}
+
+.skill-row--next {
+  border-color: rgba(55, 211, 194, 0.42);
+  background:
+    linear-gradient(180deg, rgba(55, 211, 194, 0.14), rgba(255, 255, 255, 0.04)),
+    rgba(255, 255, 255, 0.05);
+}
+
+.skill-row__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.skill-row__head strong {
+  font-size: 13px;
+}
+
+.skill-row__head span {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skill-row__topic {
+  color: rgba(226, 232, 240, 0.54);
+  font-size: 11px;
+}
+
+.skill-row__track {
+  height: 7px;
+  border-radius: 999px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.skill-row__fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, #37d3c2, #8ee3ff);
+}
+
+.skill-row__meta {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.skill-row__hint {
+  color: #67e8f9;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .rank-strip__fill {
+    transition: none;
+  }
+}

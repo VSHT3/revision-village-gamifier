@@ -1,96 +1,43 @@
+const SHIELD_COST = window.RVPopupState.QSS_COST;
+
 const SHOP_CATALOG = [
   {
     code: "QSS",
     title: "Question Streak Shield",
     tag: "Protection",
-    cost: 2,
+    cost: SHIELD_COST,
     status: "Available",
     purchasable: true,
-    description: "Blocks one question streak break after an imperfect answer or session exit."
+    description: "Consumed automatically instead of breaking your question streak once."
   },
   {
     code: "DSS",
     title: "Daily Streak Shield",
     tag: "Protection",
-    cost: 3,
+    cost: null,
     status: "Coming soon",
     purchasable: false,
-    description: "Protects one daily streak miss without resetting your visible study streak."
-  },
-  {
-    code: "WKF",
-    title: "One Week Freeze",
-    tag: "Streak",
-    cost: 8,
-    status: "Coming soon",
-    purchasable: false,
-    description: "Freezes daily streak decay for seven days when life gets in the way."
-  },
-  {
-    code: "TTL",
-    title: "Title Packs",
-    tag: "Identity",
-    cost: 5,
-    status: "Pricing pending",
-    purchasable: false,
-    description: "Alternate profile titles, elite suffixes, and progression naming packs."
-  },
-  {
-    code: "RNK",
-    title: "Rank Insignias",
-    tag: "Rank",
-    cost: 4,
-    status: "Scaffolded",
-    purchasable: false,
-    description: "Badge skins and tier markers reserved for the future rank track."
-  },
-  {
-    code: "SKL",
-    title: "Loadout Slots",
-    tag: "Utility",
-    cost: 6,
-    status: "Design pending",
-    purchasable: false,
-    description: "Extra capacity for planned skills, presets, and quick-swap builds."
+    description: "Will protect a missed study day without resetting the daily streak. Not implemented yet."
   },
   {
     code: "BST",
-    title: "Focus Boosters",
+    title: "Focus Booster",
     tag: "Boost",
-    cost: 3,
-    status: "Inactive",
+    cost: null,
+    status: "Coming soon",
     purchasable: false,
-    description: "Future XP multipliers and session bonuses for focused study blocks."
-  },
-  {
-    code: "THM",
-    title: "Interface Themes",
-    tag: "Theme",
-    cost: 7,
-    status: "Online",
-    purchasable: false,
-    description: "Future shop skins for the extension surface and profile hero."
+    description: "Will multiply XP for a timed study block. Not implemented yet."
   }
 ];
 
 let currentState = null;
 let selectedCode = "QSS";
 let statusTimer = null;
+let purchaseInFlight = false;
+let catalogBuilt = false;
 
 function escapeHtml(value) {
-  return String(value)
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;")
-    .replaceAll("'", "&#039;");
-}
-
-function normalizeShopState(state) {
-  const nextState = state ? { ...state } : {};
-  nextState.economy = { braincells: 0, ...(nextState.economy ?? {}) };
-  nextState.inventory = { questionStreakShields: 0, ...(nextState.inventory ?? {}) };
-  return nextState;
+  return window.RVPopupState.escapeHtml(value);
 }
 
 function getBraincells(state) {
@@ -115,6 +62,7 @@ function setShopStatus(message, tone = "neutral") {
   statusTimer = window.setTimeout(() => {
     status.textContent = "Select stock to inspect or buy.";
     status.dataset.tone = "neutral";
+    statusTimer = null;
   }, 2800);
 }
 
@@ -125,8 +73,6 @@ function renderWallet(state) {
   const levelInfo = window.RVPopupState.getLevelInfo(state);
   const profileName = window.RVPopupState.getProfileName(state) || "Anonymous";
   const activeTitle = window.RVPopupState.getActiveTitle(state, levelInfo);
-  const braincells = getBraincells(state);
-  const shields = getQuestionStreakShields(state);
 
   wallet.innerHTML = `
     <div class="shop-wallet__row">
@@ -135,44 +81,58 @@ function renderWallet(state) {
     </div>
     <div class="shop-wallet__row">
       <span>Title</span>
-      <strong>${escapeHtml(activeTitle)}</strong>
+      <strong>${escapeHtml(activeTitle)} · Lv ${levelInfo.level}</strong>
     </div>
     <div class="shop-wallet__row">
       <span>Balance</span>
-      <strong>${braincells} BC</strong>
+      <strong>${getBraincells(state)} BC</strong>
     </div>
     <div class="shop-wallet__row">
       <span>Qn Shields</span>
-      <strong>${shields}</strong>
+      <strong>${getQuestionStreakShields(state)}</strong>
     </div>
   `;
 }
 
-function renderCatalog(state) {
+/** Built once; later state changes only patch prices/labels so clicks are never swallowed. */
+function buildCatalog() {
   const catalog = document.getElementById("shop-catalog");
-  if (!catalog) return;
+  if (!catalog || catalogBuilt) return;
 
+  catalog.innerHTML = SHOP_CATALOG.map((item) => `
+    <article class="shop-item${item.code === selectedCode ? " shop-item--selected" : ""}" data-code="${escapeHtml(item.code)}">
+      <div class="shop-item__top">
+        <span class="shop-item__tag">${escapeHtml(item.tag)}</span>
+        <span class="shop-item__status">${escapeHtml(item.status)}</span>
+      </div>
+      <h3>${escapeHtml(item.title)}</h3>
+      <p>${escapeHtml(item.description)}</p>
+      <div class="shop-item__bottom">
+        <span class="shop-item__price" data-price="${escapeHtml(item.code)}">${item.cost === null ? "—" : `${item.cost} BC`}</span>
+        <button class="shop-buy-btn" type="button" data-buy="${escapeHtml(item.code)}"${item.purchasable ? "" : " disabled"}>${item.purchasable ? "Buy" : "Coming soon"}</button>
+      </div>
+    </article>
+  `).join("");
+
+  catalogBuilt = true;
+}
+
+function patchCatalog(state) {
   const braincells = getBraincells(state);
-  catalog.innerHTML = SHOP_CATALOG.map((item, index) => {
-    const isSelected = item.code === selectedCode;
-    const canAfford = braincells >= item.cost;
-    const buttonLabel = item.purchasable && !canAfford ? "Need BC" : (item.purchasable ? "Buy" : "Locked");
 
-    return `
-      <article class="shop-item${isSelected ? " shop-item--selected" : ""}" data-code="${escapeHtml(item.code)}">
-        <div class="shop-item__top">
-          <span class="shop-item__tag">${escapeHtml(item.tag)}</span>
-          <span class="shop-item__status">${escapeHtml(item.status)}</span>
-        </div>
-        <h3>${escapeHtml(item.title)}</h3>
-        <p>${escapeHtml(item.description)}</p>
-        <div class="shop-item__bottom">
-          <span class="shop-item__price">${item.cost} BC</span>
-          <button class="shop-buy-btn" type="button" data-buy="${escapeHtml(item.code)}" ${item.purchasable ? "" : "disabled"}>${buttonLabel}</button>
-        </div>
-      </article>
-    `;
-  }).join("");
+  for (const item of SHOP_CATALOG) {
+    const card = document.querySelector(`.shop-item[data-code="${item.code}"]`);
+    if (!card) continue;
+    card.classList.toggle("shop-item--selected", item.code === selectedCode);
+
+    const button = card.querySelector("[data-buy]");
+    if (!button || !item.purchasable) continue;
+
+    const canAfford = braincells >= item.cost;
+    const label = purchaseInFlight ? "Buying…" : (canAfford ? "Buy" : "Need BC");
+    if (button.textContent !== label) button.textContent = label;
+    button.disabled = purchaseInFlight || !canAfford;
+  }
 }
 
 function renderCounter(state) {
@@ -181,7 +141,7 @@ function renderCounter(state) {
   const selected = SHOP_CATALOG.find((item) => item.code === selectedCode) || SHOP_CATALOG[0];
   const braincells = getBraincells(state);
   const shields = getQuestionStreakShields(state);
-  const canAfford = braincells >= selected.cost;
+  const canAfford = selected.cost !== null && braincells >= selected.cost;
 
   if (syncState) syncState.textContent = state ? "Synced" : "Waiting";
   if (!counter) return;
@@ -190,49 +150,50 @@ function renderCounter(state) {
     <article class="shop-counter__card shop-counter__card--focus">
       <span>Selected</span>
       <strong>${escapeHtml(selected.title)}</strong>
-      <p>${escapeHtml(selected.purchasable ? "Ready to buy with Braincells." : "Preview only. Purchasing is not wired yet.")}</p>
+      <p>${escapeHtml(selected.purchasable ? "Ready to buy with Braincells." : "Coming soon — this item does nothing yet and cannot be bought.")}</p>
     </article>
     <article class="shop-counter__card">
       <span>Balance</span>
       <strong>${braincells} BC</strong>
-      <p>${selected.purchasable && !canAfford ? `Need ${selected.cost - braincells} more BC for this item.` : "Earn 1 BC for every level gained."}</p>
+      <p>${escapeHtml(selected.purchasable && !canAfford
+        ? `Need ${selected.cost - braincells} more BC for this item.`
+        : "Earn 1 BC for every level gained.")}</p>
     </article>
     <article class="shop-counter__card">
       <span>Question Shields</span>
       <strong>${shields}</strong>
       <p>Consumed automatically before a question streak would break.</p>
     </article>
-    <p class="shop-action-status" id="shop-action-status" data-tone="neutral">Select stock to inspect or buy.</p>
   `;
 }
 
 function render(state) {
-  currentState = normalizeShopState(state);
-  renderWallet(currentState);
-  renderCatalog(currentState);
-  renderCounter(currentState);
-}
-
-async function loadLatestState() {
-  return normalizeShopState(await window.RVPopupState.loadState());
+  currentState = state;
+  renderWallet(state);
+  buildCatalog();
+  patchCatalog(state);
+  renderCounter(state);
 }
 
 async function buyQuestionStreakShield() {
-  const nextState = await loadLatestState();
-  const cost = SHOP_CATALOG.find((item) => item.code === "QSS").cost;
-  const braincells = getBraincells(nextState);
+  if (purchaseInFlight) return;
+  purchaseInFlight = true;
+  patchCatalog(currentState);
 
-  if (braincells < cost) {
-    setShopStatus(`Need ${cost - braincells} more BC.`, "error");
-    return;
+  try {
+    const { state } = await window.RVPopupState.dispatch({ type: "purchase", code: "QSS" });
+    purchaseInFlight = false;
+    render(state);
+    setShopStatus("Question Streak Shield added to inventory.", "success");
+  } catch (error) {
+    purchaseInFlight = false;
+    patchCatalog(currentState);
+    const message = String(error?.message ?? "");
+    setShopStatus(
+      message === "insufficient" ? "Not enough Braincells for that." : `Purchase failed. ${message}`.trim(),
+      "error"
+    );
   }
-
-  nextState.economy.braincells = braincells - cost;
-  nextState.inventory.questionStreakShields = getQuestionStreakShields(nextState) + 1;
-
-  await window.RVPopupState.saveState(nextState);
-  render(nextState);
-  setShopStatus("Question Streak Shield added to inventory.", "success");
 }
 
 function bindShopEvents() {
@@ -240,42 +201,40 @@ function bindShopEvents() {
   if (!catalog) return;
 
   catalog.addEventListener("click", (event) => {
-    const buyTarget = event.target instanceof Element
-      ? event.target.closest("[data-buy]")
-      : null;
+    const buyTarget = event.target instanceof Element ? event.target.closest("[data-buy]") : null;
     if (buyTarget) {
       event.preventDefault();
-      const code = buyTarget.dataset.buy;
-      selectedCode = code || selectedCode;
-      if (code === "QSS") {
+      if (buyTarget.disabled) return;
+      selectedCode = buyTarget.dataset.buy || selectedCode;
+      renderCounter(currentState);
+      patchCatalog(currentState);
+      if (selectedCode === "QSS") {
         buyQuestionStreakShield().catch((error) => {
           console.error("Revision Village Gamifier shop purchase failed:", error);
+          purchaseInFlight = false;
           setShopStatus("Unable to complete purchase.", "error");
         });
       }
       return;
     }
 
-    const item = event.target instanceof Element
-      ? event.target.closest("[data-code]")
-      : null;
+    const item = event.target instanceof Element ? event.target.closest("[data-code]") : null;
     if (!item) return;
-
     selectedCode = item.dataset.code || selectedCode;
-    render(currentState);
+    patchCatalog(currentState);
+    renderCounter(currentState);
   });
 }
 
 async function initialize() {
-  const state = await window.RVPopupState.loadState();
-  render(state);
+  render(await window.RVPopupState.loadState());
   bindShopEvents();
 
   chrome.storage.onChanged.addListener((changes, areaName) => {
     if (areaName !== "local") return;
-    if (!changes?.rv_gamifier_state) return;
-
-    render(changes.rv_gamifier_state.newValue ?? null);
+    const stateChange = changes?.[window.RVPopupState.RV_STORAGE_KEY];
+    if (!stateChange) return;
+    render(window.RVPopupState.normalizeState(stateChange.newValue ?? null));
   });
 }
 
@@ -283,5 +242,6 @@ document.addEventListener("DOMContentLoaded", () => {
   initialize().catch((error) => {
     console.error("Revision Village Gamifier shop failed:", error);
     render(null);
+    setShopStatus("Unable to load the shop state.", "error");
   });
 });

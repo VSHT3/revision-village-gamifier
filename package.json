@@ -1,24 +1,24 @@
 {
-  "name": "revision-village-plugin",
-  "version": "1.0.0",
-  "description": "Initial scaffold for a browser extension that will add gamification layers to Revision Village, including:",
-  "main": "background.js",
+  "name": "revision-village-gamifier",
+  "version": "0.2.0",
+  "private": true,
+  "description": "Chrome extension that adds XP, ranks, achievements, streaks, subtopic skills and study-time tracking to Revision Village.",
+  "type": "module",
+  "packageManager": "pnpm@11.24.0",
   "scripts": {
-    "build": "esbuild src/content/index.js --bundle --outfile=dist/content-script.js --format=iife --target=chrome112",
-    "watch": "esbuild src/content/index.js --bundle --outfile=dist/content-script.js --format=iife --target=chrome112 --watch"
+    "build": "node scripts/build.mjs",
+    "watch": "node scripts/build.mjs --watch",
+    "test": "node --test test/unit/",
+    "smoke": "node test/run-smoke.mjs",
+    "hammer": "node test/run-hammer.mjs"
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/VSHT3/revision-village-plugin.git"
+    "url": "git+https://github.com/VSHT3/revision-village-gamifier.git"
   },
-  "keywords": [],
-  "author": "",
   "license": "ISC",
-  "bugs": {
-    "url": "https://github.com/VSHT3/revision-village-plugin/issues"
-  },
-  "homepage": "https://github.com/VSHT3/revision-village-plugin#readme",
   "devDependencies": {
-    "esbuild": "^0.28.0"
+    "esbuild": "^0.28.2",
+    "puppeteer": "^25.16.0"
   }
 }

@@ -1,3 +1,4 @@
 .claude/settings.local.json
 CLAUDE*
 AGENTS*
+node_modules/

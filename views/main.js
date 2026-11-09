@@ -2,58 +2,79 @@ window.RVPopupViews = window.RVPopupViews || {};
 
 window.RVPopupViews.main = function renderMainView(state, opts) {
   const {
+    escapeHtml,
     formatTime,
     getNormalizedPageTime,
     getSectionTime,
     getCurrentPageQuestionProgress,
-    formatPathLabel,
     getLevelInfo,
     getProfileName,
     getBraincells,
     getQuestionStreakShields,
     getActiveTitle,
-    getTitleTier
+    getDailyProgress,
+    getFocusMilestones
   } = window.RVPopupState;
+
   const isDisabled = opts?.isDisabled ?? false;
-  const timeSpent = formatTime(state?.timeSpentSeconds ?? 0);
-  const achievements = state?.achievements ?? [];
-  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
-  const qbSeconds = getSectionTime(pageTime, "questionbank");
-  const fcSeconds = getSectionTime(pageTime, "flashcards");
   const levelInfo = getLevelInfo(state);
   const profileName = getProfileName(state);
-  const braincells = getBraincells(state);
-  const currentQuestionProgress = getCurrentPageQuestionProgress(state);
-  const questionLabel = currentQuestionProgress
-    ? `${currentQuestionProgress.completed} / ${currentQuestionProgress.total}`
-    : "—";
-  const questionMeta = currentQuestionProgress
-    ? formatPathLabel(currentQuestionProgress.path)
-    : "No current page tracked";
   const activeTitle = getActiveTitle(state, levelInfo);
-  const titleTier = getTitleTier(activeTitle);
-  const currentStreak = state?.streak?.currentStreak ?? 0;
-  const streakLabel = currentStreak > 0 ? `${currentStreak}d` : "—";
-  const questionStreak = state?.questionStreak?.current ?? 0;
-  const questionStreakLabel = questionStreak > 0 ? `${questionStreak}` : "—";
-  const questionStreakShields = getQuestionStreakShields(state);
-  const questionStreakMult = questionStreak > 0 ? `${(1 + questionStreak * 0.1).toFixed(1)}x XP` : "First try = streak";
-  const questionStreakTitle = `${questionStreakMult}${questionStreakShields > 0 ? ` · ${questionStreakShields} shield${questionStreakShields === 1 ? "" : "s"}` : ""}`;
+  const braincells = getBraincells(state);
+  const daily = getDailyProgress(state);
+  const pageTime = getNormalizedPageTime(state?.pageTime ?? {});
+  const qbSeconds = getSectionTime(pageTime, "questionbank");
+  const totalQuestions = Object.keys(state?.questions ?? {}).length;
+  const focusMilestones = getFocusMilestones(state);
+
+  const currentProgress = getCurrentPageQuestionProgress(state);
+  const questionLabel = currentProgress ? `${currentProgress.completed} / ${currentProgress.total}` : "—";
+  const questionMeta = currentProgress ? currentProgress.label : "No tracked page yet";
+
+  const dayStreak = Math.max(0, Math.floor(Number(state?.streak?.currentStreak) || 0));
+  const longestStreak = Math.max(0, Math.floor(Number(state?.streak?.longestStreak) || 0));
+  const questionStreak = Math.max(0, Math.floor(Number(state?.questionStreak?.current) || 0));
+  const bestQuestionStreak = Math.max(0, Math.floor(Number(state?.questionStreak?.best) || 0));
+  const shields = getQuestionStreakShields(state);
+
+  const questionStreakMult = questionStreak > 0
+    ? `${(1 + questionStreak * 0.1).toFixed(1)}x XP`
+    : "First-try answers build this streak";
+  const questionStreakTitle = `${questionStreakMult}${shields > 0 ? ` · ${shields} shield${shields === 1 ? "" : "s"}` : ""}`;
+  const dayStreakTitle = dayStreak > 0
+    ? `+${(dayStreak * 0.05).toFixed(2)}x XP · best ${longestStreak}d`
+    : "Complete a question each day to build this streak";
+
+  const rankLine = levelInfo.rank.nextName
+    ? `${levelInfo.levelsToNextRank} level${levelInfo.levelsToNextRank === 1 ? "" : "s"} to ${levelInfo.rank.nextName}`
+    : "Top rank reached";
+
+  const isFirstRun = !state || (totalQuestions === 0 && (state.timeSpentMs ?? 0) === 0 && (state.visitedPages ?? 0) === 0);
+
+  const timeTile = levelInfo.level >= 5
+    ? `<button class="stat stat--highlight stat--clickable" type="button" data-route="time-spent">
+        <span class="label">Time ›</span>
+        <strong id="time-spent">${formatTime(state?.timeSpentSeconds ?? 0)}</strong>
+      </button>`
+    : `<article class="stat stat--locked" title="Unlocks at Level 5">
+        <span class="label">Time 🔒</span>
+        <strong id="time-spent">${formatTime(state?.timeSpentSeconds ?? 0)}</strong>
+      </article>`;
 
   return `
     <header class="topbar">
       <div>
         <h1>Progress Gamifier</h1>
-        <p class="topbar__lede">Track study time, streaks, ranks, skills, and achievements in one place.</p>
+        <p class="topbar__lede">Study time, streaks, ranks, skills and achievements for Revision Village.</p>
       </div>
-      <span class="sync-pill${isDisabled ? " sync-pill--inactive" : ""}" id="sync-state" data-action="toggle-disabled" title="${isDisabled ? "Click to enable" : "Click to disable"}"><span class="sync-pill__dot"></span>${isDisabled ? "Inactive" : (state ? "Active" : "Waiting")}</span>
+      <span class="sync-pill${isDisabled ? " sync-pill--inactive" : ""}" id="sync-state" data-action="toggle-disabled" role="button" tabindex="0" title="${isDisabled ? "Click to enable tracking" : "Click to pause tracking"}"><span class="sync-pill__dot"></span>${isDisabled ? "Inactive" : (state ? "Active" : "Waiting")}</span>
     </header>
 
     <section class="view view--active" aria-label="Main menu">
       <section class="level-hero" aria-label="Progress overview">
         <div class="level-hero__halo"></div>
         <div class="level-hero__header">
-          <h2 class="level-hero__title level-hero__title--${titleTier}">${profileName ? `<span class="level-hero__profile-prefix">${profileName},</span>` : ""}<span class="level-hero__title-name">${activeTitle}</span></h2>
+          <h2 class="level-hero__title level-hero__title--${levelInfo.rankTier}">${profileName ? `<span class="level-hero__profile-prefix" id="hero-profile">${escapeHtml(profileName)},</span>` : ""}<span class="level-hero__title-name" id="hero-title">${escapeHtml(activeTitle)}</span></h2>
         </div>
 
         <div class="level-progress">
@@ -61,7 +82,18 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
             <span class="level-progress__fill" data-target="${levelInfo.progressPercent}" style="width:0%"></span>
           </div>
           <div class="level-progress__meta">
-            <strong>${levelInfo.progressPercent}%</strong>
+            <span>${levelInfo.atMax ? "Max level" : `${levelInfo.xp} / ${levelInfo.xpForNextLevel} XP`}</span>
+            <strong id="level-progress-pct">${levelInfo.progressPercent}%</strong>
+          </div>
+        </div>
+
+        <div class="rank-strip" aria-label="Rank progress">
+          <div class="rank-strip__head">
+            <span class="rank-chip rank-chip--${levelInfo.rankTier}" id="rank-name">${escapeHtml(levelInfo.rank.name)}</span>
+            <span class="rank-strip__next" id="rank-next-label">${escapeHtml(rankLine)}</span>
+          </div>
+          <div class="rank-strip__track" aria-hidden="true">
+            <span class="rank-strip__fill" id="rank-progress-fill" style="width:${levelInfo.rankPercent}%"></span>
           </div>
         </div>
 
@@ -72,56 +104,69 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
           </div>
           <div class="level-badge">
             <span class="level-badge__label">Level</span>
-            <strong class="level-badge__value">${levelInfo.level}</strong>
+            <strong class="level-badge__value" id="level-value">${levelInfo.level}</strong>
           </div>
         </div>
       </section>
 
+      <section class="daily-goal" aria-label="Daily goal">
+        <div class="daily-goal__ring" id="daily-ring" style="--ring-percent:${daily.percent}" role="img" aria-label="${daily.questions} of ${daily.goal} questions today">
+          <span class="daily-goal__ring-value" id="daily-ring-value">${daily.questions}<small>/${daily.goal}</small></span>
+        </div>
+        <div class="daily-goal__body">
+          <p class="eyebrow">Today</p>
+          <strong id="daily-goal-text">${daily.met ? "Daily goal complete" : `${Math.max(0, daily.goal - daily.questions)} question${daily.goal - daily.questions === 1 ? "" : "s"} to go`}</strong>
+          <p class="status" id="daily-goal-meta">${daily.xp} XP · ${formatTime(daily.timeSeconds)} today · <span id="daily-streak-count">${dayStreak}</span> day streak</p>
+        </div>
+      </section>
+
       <div class="stats" aria-label="Current stats">
-        ${levelInfo.level >= 5
-          ? `<article class="stat stat--highlight stat--clickable" data-route="time-spent" role="button" tabindex="0">
-          <span class="label">Time ›</span>
-          <strong id="time-spent">${timeSpent}</strong>
-        </article>`
-          : `<article class="stat stat--locked" title="Unlocks at Level 5">
-          <span class="label">Time 🔒</span>
-          <strong id="time-spent">${timeSpent}</strong>
-        </article>`
-        }
+        ${timeTile}
         <article class="stat">
           <span class="label">Badges</span>
-          <strong id="achievement-count">${achievements.length}</strong>
+          <strong id="achievement-count">${state?.achievements?.length ?? 0}</strong>
         </article>
-        <article class="stat" title="${currentStreak > 0 ? `+${(currentStreak * 0.1).toFixed(1)}x XP multiplier` : "Complete questions daily to build streak"}">
-          <span class="label">Streak</span>
-          <strong id="streak-count">${streakLabel}</strong>
+        <article class="stat" id="streak-stat" title="${escapeHtml(dayStreakTitle)}">
+          <span class="label">Day Streak</span>
+          <strong id="streak-count">${dayStreak > 0 ? `${dayStreak}d` : "—"}</strong>
         </article>
-        <article class="stat" id="question-streak-stat" title="${questionStreakTitle}">
+        <article class="stat" id="question-streak-stat" title="${escapeHtml(questionStreakTitle)}">
           <span class="label">Qn Streak</span>
-          <strong id="question-streak-count">${questionStreakLabel}</strong>
-        </article>
-        <article class="stat">
-          <span class="label">Qn Bank</span>
-          <strong>${formatTime(qbSeconds)}</strong>
-        </article>
-        <article class="stat">
-          <span class="label">Flashcards</span>
-          <strong>${formatTime(fcSeconds)}</strong>
+          <strong id="question-streak-count">${questionStreak > 0 ? questionStreak : "—"}</strong>
+          <span class="stat__sub" id="question-streak-best">best ${bestQuestionStreak}</span>
         </article>
         <article class="stat">
           <span class="label">Questions</span>
-          <strong id="question-progress">${questionLabel}</strong>
+          <strong id="question-total">${totalQuestions}</strong>
+          <span class="stat__sub" id="focus-milestones">${focusMilestones} focus</span>
+        </article>
+        <article class="stat">
+          <span class="label">Qn Bank</span>
+          <strong id="questionbank-time">${formatTime(qbSeconds)}</strong>
         </article>
       </div>
 
-      <p class="status" id="question-page-label">Current page: ${questionMeta}</p>
+      <article class="stat stat--wide">
+        <span class="label">Last tracked page</span>
+        <strong id="question-progress">${questionLabel}</strong>
+        <span class="stat__sub" id="question-page-label">${escapeHtml(questionMeta)}</span>
+      </article>
+
+      ${isFirstRun
+        ? `<p class="status">Open a Revision Village questionbank page to start tracking time, questions and skills.</p>`
+        : ""}
 
       <nav class="menu" aria-label="Main menu">
-        <button class="menu-item" type="button" data-route="achievements">
-          <span>
+        <div class="menu-row">
+          <button class="menu-item menu-item--compact" type="button" data-route="skills">
+            <strong>Skills</strong>
+            <span class="menu-item__chevron">›</span>
+          </button>
+          <button class="menu-item menu-item--compact" type="button" data-route="achievements">
             <strong>Achievements</strong>
-          </span>
-        </button>
+            <span class="menu-item__chevron">›</span>
+          </button>
+        </div>
         <div class="menu-row">
           <button class="menu-item menu-item--compact" type="button" data-action="open-shop">
             <strong>Shop</strong>

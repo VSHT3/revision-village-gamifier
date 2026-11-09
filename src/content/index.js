@@ -1,208 +1,196 @@
-import { RV_STORAGE_KEY, SESSION_FLUSH_INTERVAL_MS } from "./constants.js";
-import { isInvalidatedError, stopTrackingOnContextLoss } from "./utils/errors.js";
-import { isRevisionVillagePage, getLeafPath } from "./utils/url.js";
-import { syncStateInPlace } from "./state/schema.js";
-import { loadState, saveState } from "./state/storage.js";
-import { renderBadge } from "./ui/badge.js";
-import { buildWelcomeScreen, mountWelcomeScreen } from "./ui/welcome/index.js";
-import { showDifficultyPopup } from "./ui/difficulty-popup.js";
-import { playExtensionSound } from "./utils/audio.js";
-import { pumpAchievementToastQueue } from "./gamification/achievements.js";
-import { saveDifficultyRating } from "./gamification/xp.js";
-import { syncQuestionProgress, attachToggleClickListeners } from "./tracking/questions.js";
-import { updateTimeSpent } from "./tracking/time.js";
+import { RV_DISABLED_KEY } from "../core/constants.js";
+import { SESSION_DISABLED_KEY } from "./constants.js";
+import { dispatch, openSessionPort, readDisabledFlag } from "./messaging.js";
+import { getPageKey } from "./rv-page.js";
+import { isRevisionVillagePage } from "./utils/url.js";
+import { createQuestionTracker } from "./tracking/questions.js";
+import { createTimeTracker } from "./tracking/time.js";
+import * as ui from "./ui/index.js";
 
+let starting = false;
+let instance = null;
 let welcomeShown = false;
-let isRunning = false;
 
-async function initialize() {
-  if (!isRevisionVillagePage()) return;
+function isSessionDisabled() {
+  try {
+    return window.sessionStorage.getItem(SESSION_DISABLED_KEY) === "1";
+  } catch (error) {
+    return false;
+  }
+}
 
-  const disabledCheck = await new Promise((resolve) => {
-    chrome.storage.local.get("rv_gamifier_disabled", (r) => resolve(r.rv_gamifier_disabled === true));
+function markSessionDisabled() {
+  try {
+    window.sessionStorage.setItem(SESSION_DISABLED_KEY, "1");
+  } catch (error) {
+    console.warn("RV Gamifier: session disable could not be stored", error);
+  }
+}
+
+function newSessionId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `rv-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+}
+
+// Every dispatch result is surfaced through the in-page UI (toasts, level-up, sounds).
+async function send(event) {
+  const response = await dispatch(event);
+  if (response?.ok && response.effects) {
+    try {
+      ui.presentEffects(response.effects, response.state);
+    } catch (error) {
+      console.warn("RV Gamifier: effect rendering failed", error);
+    }
+  }
+  return response;
+}
+
+function startTracking() {
+  let sessionId = newSessionId();
+  let currentPageKey = getPageKey();
+  let tornDown = false;
+  let dismissWelcome = null;
+  // The background ends the session when this port drops (same-tab navigation, close,
+  // BFCache entry), so no endSession message is sent from the dying page.
+  let sessionPort = openSessionPort(sessionId);
+
+  const timeTracker = createTimeTracker({ send, pageKey: currentPageKey });
+  const questionTracker = createQuestionTracker({
+    send,
+    ui,
+    onPathChange: async ({ pageKey }) => {
+      currentPageKey = pageKey;
+      await timeTracker.setPageKey(pageKey);
+      await send({ type: "visit", pageKey });
+    }
   });
-  if (disabledCheck) return;
-  if (isRunning) return;
-  isRunning = true;
 
-  const state = await loadState();
-  state.visitedPages += 1;
-  state.lastSeenAt = new Date().toISOString();
-  state.currentPagePath = getLeafPath();
-  await saveState(state);
-  renderBadge();
-
-  let dismissWelcomeScreen = null;
-  if (!welcomeShown) {
-    welcomeShown = true;
-    const screen = buildWelcomeScreen(state);
-    if (screen) {
-      dismissWelcomeScreen = mountWelcomeScreen(screen, {
-        onDisable: () => stopTrackingOnContextLoss()
-      });
+  // Disable / context loss must NOT break the question streak (popup audit P2):
+  // `detach` tells the background this disconnect is deliberate.
+  function closeSessionPort({ detach }) {
+    try {
+      if (detach) sessionPort.detach();
+      else sessionPort.close();
+    } catch (error) {
+      /* port already gone */
     }
   }
 
-  let lastFlush = Date.now();
-  let isVisible = document.visibilityState === "visible";
-  let flushTimer = null;
-  let stopped = false;
-  let questionSyncTimer = null;
-  let questionPollTimer = null;
-  let observedPath = window.location.pathname;
-
-  const handleStorageChange = (changes, areaName) => {
-    if (areaName !== "local") return;
-    if (!changes?.[RV_STORAGE_KEY]) return;
-
-    syncStateInPlace(state, changes[RV_STORAGE_KEY].newValue);
-  };
-
-  const scheduleQuestionSync = () => {
-    if (stopped) return;
-    if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
-    questionSyncTimer = window.setTimeout(() => {
-      syncQuestionProgress(state).catch((error) => {
-        if (isInvalidatedError(error)) {
-          stopTrackingOnContextLoss();
-          return;
-        }
-        console.error("Revision Village Gamifier question sync failed:", error);
-      });
-    }, 180);
-  };
-
-  const observer = new MutationObserver(() => {
-    const nextPath = window.location.pathname;
-    if (nextPath !== observedPath) {
-      observedPath = nextPath;
-      state.currentPagePath = getLeafPath();
-    }
-    scheduleQuestionSync();
-  });
-
-  const showDiff = (questionKey, state) => showDifficultyPopup(questionKey, state, {
-    saveDifficultyRating: (key, payload, st) => saveDifficultyRating(key, payload, st, saveState),
-    onAfterDismiss: pumpAchievementToastQueue
-  });
-
-  const removeToggleListeners = attachToggleClickListeners(state, () => stopped, showDiff);
-
-  const breakQuestionStreak = async () => {
-    if ((state.questionStreak?.current ?? 0) <= 0) return;
-    state.inventory = state.inventory ?? { questionStreakShields: 0 };
-    if ((state.inventory.questionStreakShields ?? 0) > 0) {
-      state.inventory.questionStreakShields -= 1;
-      state.questionStreak = {
-        ...(state.questionStreak ?? {}),
-        protectedAt: new Date().toISOString()
-      };
-      await saveState(state);
-      return;
-    }
-    state.questionStreak = { ...(state.questionStreak ?? {}), current: 0 };
-    playExtensionSound("lost streak.mp3", 0.5);
-    await saveState(state);
-  };
-
-  const stopTracking = ({ resetQuestionStreak = true } = {}) => {
-    if (stopped) return;
-    stopped = true;
-    isRunning = false;
-    if (flushTimer) window.clearInterval(flushTimer);
-    if (questionPollTimer) window.clearInterval(questionPollTimer);
-    if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
-    if (typeof dismissWelcomeScreen === "function") dismissWelcomeScreen();
-    removeToggleListeners();
-    observer.disconnect();
-    chrome.storage.onChanged.removeListener(handleStorageChange);
-    document.removeEventListener("visibilitychange", handleVisibilityChange);
+  function stop({ detach = true } = {}) {
+    if (tornDown) return;
+    tornDown = true;
+    closeSessionPort({ detach });
     window.removeEventListener("pagehide", handlePageHide);
-    window.removeEventListener("beforeunload", handlePageHide);
-    if (resetQuestionStreak) {
-      breakQuestionStreak().catch((error) => {
-        if (!isInvalidatedError(error)) {
-          console.error("Revision Village Gamifier question streak reset failed:", error);
+    window.removeEventListener("pageshow", handlePageShow);
+    questionTracker.stop();
+    timeTracker.flush({ force: true }).catch(() => {});
+    timeTracker.stop();
+    if (typeof dismissWelcome === "function") {
+      try {
+        dismissWelcome();
+      } catch (error) {
+        /* welcome already gone */
+      }
+      dismissWelcome = null;
+    }
+    try {
+      ui.teardownUI();
+    } catch (error) {
+      console.warn("RV Gamifier: UI teardown failed", error);
+    }
+    if (window.__rvGamifierStopTracking === stop) delete window.__rvGamifierStopTracking;
+    if (instance?.stop === stop) instance = null;
+  }
+
+  function handlePageHide(event) {
+    timeTracker.flush({ force: true }).catch(() => {});
+    if (event?.persisted) {
+      // Back/forward cache: the page may come back, so keep the instance alive. The port
+      // drops while frozen, which ends this session; pageshow starts a fresh one.
+      timeTracker.pause();
+      questionTracker.pause();
+      return;
+    }
+    // Real unload: let the port disconnect end the session in the background.
+    stop({ detach: false });
+  }
+
+  function handlePageShow(event) {
+    if (!event?.persisted || tornDown) return;
+    closeSessionPort({ detach: false });
+    sessionId = newSessionId();
+    sessionPort = openSessionPort(sessionId);
+    timeTracker.resume();
+    questionTracker.resume();
+  }
+
+  instance = { stop };
+  window.__rvGamifierStopTracking = stop;
+
+  window.addEventListener("pagehide", handlePageHide);
+  window.addEventListener("pageshow", handlePageShow);
+
+  try {
+    ui.attachStyles();
+    ui.renderBadge();
+  } catch (error) {
+    console.warn("RV Gamifier: UI bootstrap failed", error);
+  }
+
+  timeTracker.start();
+  questionTracker.start();
+
+  return (async () => {
+    const response = await send({ type: "visit", pageKey: currentPageKey });
+    if (tornDown || !response?.ok || welcomeShown) return;
+    welcomeShown = true;
+    try {
+      dismissWelcome = ui.showWelcome(response.state, {
+        // Audit M11: the pre-visit timestamp, not the one `visit` just wrote.
+        previousSeenAt: response.effects?.previousSeenAt ?? null,
+        onDisableSession: () => {
+          markSessionDisabled();
+          stop();
         }
       });
+    } catch (error) {
+      console.warn("RV Gamifier: welcome screen failed", error);
     }
-  };
-  window.__rvGamifierStopTracking = stopTracking;
+  })();
+}
 
-  const flushTime = async ({ force = false } = {}) => {
-    if (stopped) return;
-    if (!isVisible) {
-      lastFlush = Date.now();
+async function initialize() {
+  if (!isRevisionVillagePage()) return;
+  // Audit M7: both guards are set before the first await.
+  if (instance || starting) return;
+  starting = true;
+  try {
+    if (isSessionDisabled()) return;
+    if (await readDisabledFlag()) return;
+    if (instance) return;
+    await startTracking();
+  } finally {
+    starting = false;
+  }
+}
+
+try {
+  chrome.storage.onChanged.addListener((changes, areaName) => {
+    if (areaName !== "local" || !changes[RV_DISABLED_KEY]) return;
+    if (changes[RV_DISABLED_KEY].newValue === true) {
+      instance?.stop();
       return;
     }
-
-    const now = Date.now();
-    const elapsed = now - lastFlush;
-    lastFlush = now;
-    if (elapsed > 0) {
-      try {
-        const updated = await updateTimeSpent(state, elapsed, { force });
-        if (updated === false) stopTracking();
-      } catch (error) {
-        stopTrackingOnContextLoss();
-        return;
-      }
-    }
-  };
-
-  const handleVisibilityChange = async () => {
-    isVisible = document.visibilityState === "visible";
-    if (isVisible) {
-      lastFlush = Date.now();
-      return;
-    }
-    await flushTime({ force: true });
-  };
-
-  const handlePageHide = async () => {
-    try {
-      await flushTime({ force: true });
-      await breakQuestionStreak();
-    } finally {
-      stopTracking({ resetQuestionStreak: false });
-    }
-  };
-
-  document.addEventListener("visibilitychange", handleVisibilityChange);
-  window.addEventListener("pagehide", handlePageHide);
-  window.addEventListener("beforeunload", handlePageHide);
-  chrome.storage.onChanged.addListener(handleStorageChange);
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-  scheduleQuestionSync();
-  questionPollTimer = window.setInterval(() => {
-    scheduleQuestionSync();
-  }, 2000);
-
-  flushTimer = window.setInterval(() => {
-    flushTime().catch((error) => {
-      if (isInvalidatedError(error)) {
-        stopTrackingOnContextLoss();
-        return;
-      }
-      stopTrackingOnContextLoss();
+    initialize().catch((error) => {
+      console.error("RV Gamifier: re-enable failed", error);
     });
-  }, SESSION_FLUSH_INTERVAL_MS);
+  });
+} catch (error) {
+  console.warn("RV Gamifier: could not watch the disabled flag", error);
 }
 
 initialize().catch((error) => {
   console.error("Revision Village Gamifier content script failed:", error);
-});
-
-chrome.storage.onChanged.addListener((changes, areaName) => {
-  if (areaName !== "local" || changes.rv_gamifier_disabled === undefined) return;
-  const nowDisabled = changes.rv_gamifier_disabled.newValue === true;
-  if (nowDisabled) {
-    if (typeof window.__rvGamifierStopTracking === "function") {
-      window.__rvGamifierStopTracking();
-    }
-  } else {
-    initialize().catch((error) => {
-      console.error("Revision Village Gamifier re-initialize failed:", error);
-    });
-  }
 });

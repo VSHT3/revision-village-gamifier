@@ -1,34 +1,54 @@
 export function timeSince(iso) {
   if (!iso) return "First visit!";
-  const diff = Date.now() - new Date(iso).getTime();
+  const then = new Date(iso).getTime();
+  if (!Number.isFinite(then)) return "First visit!";
+  const diff = Date.now() - then;
+  if (diff < 0) return "Just now";
   const mins = Math.floor(diff / 60000);
   if (mins < 2) return "Just now";
   if (mins < 60) return `${mins}m ago`;
   const hrs = Math.floor(mins / 60);
-  const rem = mins % 60;
-  return rem > 0 ? `${hrs}h ${rem}m ago` : `${hrs}h ago`;
+  if (hrs < 24) {
+    const rem = mins % 60;
+    return rem > 0 ? `${hrs}h ${rem}m ago` : `${hrs}h ago`;
+  }
+  const days = Math.floor(hrs / 24);
+  return days === 1 ? "Yesterday" : `${days}d ago`;
 }
 
 export function formatTimeWc(seconds) {
-  if (!seconds) return "0m";
-  const h = Math.floor(seconds / 3600);
-  const m = Math.floor((seconds % 3600) / 60);
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  if (!total) return "0m";
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
   if (h > 0 && m > 0) return `${h}h ${m}m`;
   if (h > 0) return `${h}h`;
   return `${m}m`;
 }
 
 export function getTopSubject(state) {
-  const pageTime = state.pageTime ?? {};
-  let topPath = null, topMs = 0;
+  const pageTime = state?.pageTime ?? {};
+  let topPath = null;
+  let topMs = 0;
   for (const [path, ms] of Object.entries(pageTime)) {
-    if (ms > topMs) { topMs = ms; topPath = path; }
+    const value = Number(ms) || 0;
+    if (value > topMs) {
+      topMs = value;
+      topPath = path;
+    }
   }
   if (!topPath || topMs < 10000) return null;
   const parts = topPath.split("/").filter(Boolean);
   const raw = parts[parts.length - 1] ?? parts[parts.length - 2] ?? topPath;
   const label = raw.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
   return { label, time: topMs };
+}
+
+// Orbit radius for the six stat bubbles, derived from the card's rendered size
+// so they never clip out of the circle or off a short viewport.
+export function orbitRadius(cardRect, bubbleRadius = 60, gutter = 10) {
+  const diameter = Math.min(cardRect.width, cardRect.height);
+  return Math.max(0, diameter / 2 - bubbleRadius - gutter);
 }
 
 export const WC_DEER = `                      ____

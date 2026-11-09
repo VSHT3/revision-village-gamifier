@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <title>Sequences &amp; Series | Questionbank</title>
+    <style>
+      body { font-family: system-ui, sans-serif; margin: 0; padding: 24px; background: #f6f7fb; }
+      .card { border: 1px solid #dfe3ec; border-radius: 12px; padding: 14px; margin: 12px 0; background: #fff; }
+      .bar { display: flex; gap: 10px; align-items: center; margin-top: 10px; }
+      button { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
+    </style>
+  </head>
+  <body data-fixture-churn="1">
+    <!--
+      Debounce-starvation fixture: identical to the canonical page, plus an
+      element whose data-testid (one of the content script's observed
+      attributes) changes every 100 ms. The question sync must still fire
+      within QUESTION_SYNC_MAX_WAIT_MS instead of being debounced forever.
+    -->
+    <div id="aa11bb22-cc33-4d44-8e55-6f7788990011" class="MuiBox-root card">
+      <h5 class="MuiTypography-root MuiTypography-h5-bold">Question 1</h5>
+      <p class="MuiTypography-root MuiTypography-p-xs-semibold">calculator</p>
+      <p class="MuiTypography-root MuiTypography-p-xs-rg">easy</p>
+      <div class="bar MuiStack-root" data-bar="desktop">
+        <button class="MuiButtonBase-root MuiButton-root" type="button" data-analytics-on="click" data-analytics-name="toggleQuestionCompletion" data-analytics-attrs="questionId:aa11bb22-cc33-4d44-8e55-6f7788990011,questionRef:AA501">
+          <span class="MuiButton-icon MuiButton-startIcon"><svg class="MuiSvgIcon-root" viewBox="0 0 24 24" aria-hidden="true" data-testid="CheckCircleOutlineOutlinedIcon"></svg></span>
+          <p class="MuiTypography-root MuiTypography-p-xs-semibold">Complete</p>
+        </button>
+      </div>
+      <div class="bar MuiStack-root" data-bar="mobile">
+        <button class="MuiButtonBase-root MuiButton-root" type="button" data-analytics-on="click" data-analytics-name="toggleQuestionCompletion" data-analytics-attrs="questionId:aa11bb22-cc33-4d44-8e55-6f7788990011,questionRef:AA501">
+          <span class="MuiButton-icon MuiButton-startIcon"><svg class="MuiSvgIcon-root" viewBox="0 0 24 24" aria-hidden="true" data-testid="CheckCircleOutlineOutlinedIcon"></svg></span>
+          <p class="MuiTypography-root MuiTypography-p-xs-semibold">Complete</p>
+        </button>
+      </div>
+    </div>
+
+    <div id="bb22cc33-dd44-4e55-9f66-778899001122" class="MuiBox-root card">
+      <h5 class="MuiTypography-root MuiTypography-h5-bold">Question 2</h5>
+      <p class="MuiTypography-root MuiTypography-p-xs-semibold">no calculator</p>
+      <p class="MuiTypography-root MuiTypography-p-xs-rg">medium</p>
+      <div class="bar MuiStack-root" data-bar="desktop">
+        <button class="MuiButtonBase-root MuiButton-root" type="button" data-analytics-on="click" data-analytics-name="toggleQuestionCompletion" data-analytics-attrs="questionId:bb22cc33-dd44-4e55-9f66-778899001122,questionRef:AA502">
+          <span class="MuiButton-icon MuiButton-startIcon"><svg class="MuiSvgIcon-root" viewBox="0 0 24 24" aria-hidden="true" data-testid="CheckCircleOutlineOutlinedIcon"></svg></span>
+          <p class="MuiTypography-root MuiTypography-p-xs-semibold">Complete</p>
+        </button>
+      </div>
+      <div class="bar MuiStack-root" data-bar="mobile">
+        <button class="MuiButtonBase-root MuiButton-root" type="button" data-analytics-on="click" data-analytics-name="toggleQuestionCompletion" data-analytics-attrs="questionId:bb22cc33-dd44-4e55-9f66-778899001122,questionRef:AA502">
+          <span class="MuiButton-icon MuiButton-startIcon"><svg class="MuiSvgIcon-root" viewBox="0 0 24 24" aria-hidden="true" data-testid="CheckCircleOutlineOutlinedIcon"></svg></span>
+          <p class="MuiTypography-root MuiTypography-p-xs-semibold">Complete</p>
+        </button>
+      </div>
+    </div>
+
+    <script id="__NEXT_DATA__" type="application/json">
+{"props":{"pageProps":{"subjectPageLayoutProps":{"basePath":"/ib-math/analysis-and-approaches-hl","subject":{"id":"0f7a1c52-9b3e-4f2a-9d11-6a4e2c8b0d33","name":"IB Math AA HL","short_name":"AA HL","slug":"analysis-and-approaches-hl"}},"pageProps":{"topic":{"id":"6f5122fb-4a3b-4a9d-9a1f-1d2c3e4f5a6b","name":"Number & Algebra"},"subtopic":{"id":"4eb5eeb4-1c2d-4e3f-9a8b-7c6d5e4f3a2b","name":"Sequences & Series","slug":"sequences-and-series","num_questions":59},"subjectTree":{"topics":[{"id":"6f5122fb-4a3b-4a9d-9a1f-1d2c3e4f5a6b","name":"Number & Algebra","slug":"number-algebra","num_questions":59,"subtopics":[{"id":"4eb5eeb4-1c2d-4e3f-9a8b-7c6d5e4f3a2b","name":"Sequences & Series","slug":"sequences-and-series","num_questions":59}]}]}},"dehydratedState":{"queries":[{"queryKey":["getQuestionsByContext","questionbank_subtopic","4eb5eeb4-1c2d-4e3f-9a8b-7c6d5e4f3a2b","0f7a1c52-9b3e-4f2a-9d11-6a4e2c8b0d33"],"state":{"data":{"questions":[{"index":0,"id":"aa11bb22-cc33-4d44-8e55-6f7788990011","reference":"AA501","type":"SAQ","maximumMark":5,"calculatorAllowed":true,"difficulty":{"value":30,"difficultyLevel":"easy"},"subtopicId":"4eb5eeb4-1c2d-4e3f-9a8b-7c6d5e4f3a2b","completionStatus":"incomplete","toRevisit":false},{"index":1,"id":"bb22cc33-dd44-4e55-9f66-778899001122","reference":"AA502","type":"SAQ","maximumMark":6,"calculatorAllowed":false,"difficulty":{"value":55,"difficultyLevel":"medium"},"subtopicId":"4eb5eeb4-1c2d-4e3f-9a8b-7c6d5e4f3a2b","completionStatus":"incomplete","toRevisit":false}],"papers":[],"requestId":"fixture-churn"}}}]}}},"page":"/[subjectGroup]/[subject]/questionbank/[topic]/[subtopic]","query":{"subjectGroup":"ib-math","subject":"analysis-and-approaches-hl","topic":"number-algebra","subtopic":"sequences-and-series"},"buildId":"c5cEuUdHKacxe-PE7xQre","isFallback":false,"gssp":true}
+    </script>
+    <script src="/__fixture__/toggle.js"></script>
+  </body>
+</html>

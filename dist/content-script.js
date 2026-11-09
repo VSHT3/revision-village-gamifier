@@ -1,175 +1,680 @@
 (() => {
-  // src/content/constants.js
-  var RV_STORAGE_KEY = "rv_gamifier_state";
-  var SESSION_FLUSH_INTERVAL_MS = 15e3;
-  var ACHIEVEMENT_INTERVAL_SECONDS = 300;
-  var QUESTION_TOGGLE_SELECTOR = '[data-analytics-name="toggleQuestionCompletion"]';
+  var __defProp = Object.defineProperty;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+
+  // src/core/constants.js
+  var RV_DISABLED_KEY = "rv_gamifier_disabled";
   var MAX_LEVEL = 50;
-  var LEVEL_SEGMENTS = /* @__PURE__ */ new Set(["sl", "hl"]);
+  var MAX_TIME_DELTA_MS = 6e4;
+  var IDLE_TIMEOUT_MS = 3e5;
+  var MAX_XP_MULTIPLIER = 3;
+
+  // src/content/constants.js
+  var QUESTION_TOGGLE_SELECTOR = '[data-analytics-name="toggleQuestionCompletion"]';
+  var COMPLETE_ICON_SELECTOR = '[data-testid="CheckCircleIcon"]';
+  var NEXT_DATA_SELECTOR = "script#__NEXT_DATA__";
+  var SESSION_FLUSH_INTERVAL_MS = 15e3;
+  var MIN_FLUSH_MS = 1e3;
+  var ACTIVITY_EVENTS = ["keydown", "pointerdown", "scroll", "wheel"];
+  var QUESTION_POLL_INTERVAL_MS = 2e3;
+  var QUESTION_SYNC_DEBOUNCE_MS = 180;
+  var QUESTION_SYNC_MAX_WAIT_MS = 1500;
+  var SESSION_DISABLED_KEY = "rv_gamifier_session_disabled";
 
   // src/content/utils/errors.js
   function isInvalidatedError(error) {
-    const message = String(error?.message ?? error).toLowerCase();
-    return message.includes("extension context invalidated") || message.includes("context invalidated");
+    const message = String(error?.message ?? error ?? "").toLowerCase();
+    return message.includes("extension context invalidated") || message.includes("context invalidated") || message.includes("receiving end does not exist") || message.includes("message port closed");
   }
   function stopTrackingOnContextLoss() {
-    if (typeof window.__rvGamifierStopTracking === "function") {
-      window.__rvGamifierStopTracking();
+    try {
+      if (typeof window.__rvGamifierStopTracking === "function") {
+        window.__rvGamifierStopTracking();
+      }
+    } catch (error) {
+      console.warn("RV Gamifier: teardown after context loss failed", error);
     }
+  }
+
+  // src/content/messaging.js
+  async function dispatch(event) {
+    try {
+      const response = await chrome.runtime.sendMessage({ type: "rv:dispatch", event });
+      if (!response) return { ok: false, error: "no response" };
+      if (!response.ok) {
+        console.warn("RV Gamifier: event rejected", event?.type, response.error);
+      }
+      return response;
+    } catch (error) {
+      if (isInvalidatedError(error)) {
+        stopTrackingOnContextLoss();
+        return { ok: false, error: "extension context invalidated" };
+      }
+      console.warn("RV Gamifier: dispatch failed", event?.type, error);
+      return { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+  async function readDisabledFlag() {
+    try {
+      const result = await chrome.storage.local.get(RV_DISABLED_KEY);
+      return result?.[RV_DISABLED_KEY] === true;
+    } catch (error) {
+      if (!isInvalidatedError(error)) console.warn("RV Gamifier: disabled-flag read failed", error);
+      return true;
+    }
+  }
+  var SESSION_PORT_NAME = "rv:session";
+  var PORT_RECONNECT_MS = 1e3;
+  function openSessionPort(sessionId) {
+    let port = null;
+    let closed = false;
+    let lastConnectAt = 0;
+    let retryTimer = null;
+    function contextAlive() {
+      try {
+        return Boolean(chrome.runtime?.id);
+      } catch (error) {
+        return false;
+      }
+    }
+    function connect() {
+      if (closed) return;
+      if (!contextAlive()) {
+        closed = true;
+        stopTrackingOnContextLoss();
+        return;
+      }
+      const wait = PORT_RECONNECT_MS - (Date.now() - lastConnectAt);
+      if (wait > 0) {
+        if (retryTimer === null) {
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            connect();
+          }, wait);
+        }
+        return;
+      }
+      lastConnectAt = Date.now();
+      try {
+        const opened = chrome.runtime.connect({ name: SESSION_PORT_NAME });
+        port = opened;
+        opened.onDisconnect.addListener(() => {
+          if (port === opened) port = null;
+          connect();
+        });
+        opened.postMessage({ type: "start", sessionId });
+      } catch (error) {
+        port = null;
+        if (isInvalidatedError(error)) {
+          closed = true;
+          stopTrackingOnContextLoss();
+          return;
+        }
+        console.warn("RV Gamifier: session port failed", error);
+      }
+    }
+    function disconnect() {
+      closed = true;
+      if (retryTimer !== null) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      const open = port;
+      port = null;
+      if (!open) return null;
+      return open;
+    }
+    connect();
+    return {
+      // Deliberate stop (disable, session disable, context loss): no streak break.
+      detach() {
+        const open = disconnect();
+        if (!open) return;
+        try {
+          open.postMessage({ type: "detach" });
+        } catch (error) {
+        }
+        try {
+          open.disconnect();
+        } catch (error) {
+        }
+      },
+      close() {
+        const open = disconnect();
+        if (!open) return;
+        try {
+          open.disconnect();
+        } catch (error) {
+        }
+      }
+    };
   }
 
   // src/content/utils/url.js
   function isRevisionVillagePage() {
     return /(^|\.)revisionvillage\.com$/i.test(window.location.hostname);
   }
-  function getLeafPath() {
-    const segments = window.location.pathname.split("/").filter(Boolean).filter((segment) => segment && !LEVEL_SEGMENTS.has(segment.toLowerCase()));
-    return segments.join("/") || null;
+  function normalizePath(pathname) {
+    const raw = String(pathname ?? "/").split("?")[0].split("#")[0];
+    const trimmed = raw.replace(/\/+$/, "").toLowerCase();
+    return trimmed || "/";
+  }
+  function prettifySlug(slug) {
+    if (!slug) return null;
+    return String(slug).split(/[-_]/).filter(Boolean).map((word) => word.charAt(0).toUpperCase() + word.slice(1)).join(" ") || null;
   }
   function parseAnalyticsAttrs(rawAttrs) {
     if (!rawAttrs) return {};
-    return rawAttrs.split(",").reduce((accumulator, entry) => {
-      const [rawKey, ...rawValue] = entry.split(":");
-      const key = rawKey?.trim();
-      const value = rawValue.join(":").trim();
+    return String(rawAttrs).split(",").reduce((accumulator, entry) => {
+      const separator = entry.indexOf(":");
+      if (separator < 0) return accumulator;
+      const key = entry.slice(0, separator).trim();
+      const value = entry.slice(separator + 1).trim();
       if (key && value) accumulator[key] = value;
       return accumulator;
     }, {});
   }
 
-  // src/content/state/schema.js
-  function defaultState() {
-    return {
-      version: 1,
-      profile: {
-        name: null
-      },
-      visitedPages: 0,
-      timeSpentMs: 0,
-      timeSpentSeconds: 0,
-      achievements: [],
-      ranks: [],
-      skills: [],
-      pageTime: {},
-      currentPagePath: null,
-      currentQuestionPagePath: null,
-      pageQuestionProgress: {},
-      questionDifficulty: {},
-      progression: { level: 1, xp: 0, progressPercent: 0 },
-      economy: { braincells: 0 },
-      inventory: { questionStreakShields: 0 },
-      streak: { currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
-      questionStreak: { current: 0 }
-    };
+  // src/content/rv-page.js
+  var DIFFICULTY_WORDS = /* @__PURE__ */ new Set(["easy", "medium", "hard"]);
+  var nextDataCache;
+  var contextCache = null;
+  function getPageKey() {
+    return normalizePath(window.location.pathname);
   }
-  function normalizeState(snapshot) {
-    const base = defaultState();
-    const source = snapshot ?? {};
-    return {
-      ...base,
-      ...source,
-      profile: {
-        ...base.profile,
-        ...source.profile ?? {}
-      },
-      achievements: [...source.achievements ?? []],
-      ranks: [...source.ranks ?? []],
-      skills: [...source.skills ?? []],
-      pageTime: { ...source.pageTime ?? {} },
-      pageQuestionProgress: { ...source.pageQuestionProgress ?? {} },
-      questionDifficulty: { ...source.questionDifficulty ?? {} },
-      economy: { ...{ braincells: 0 }, ...source.economy ?? {} },
-      inventory: { ...{ questionStreakShields: 0 }, ...source.inventory ?? {} },
-      streak: { ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 }, ...source.streak ?? {} },
-      questionStreak: { ...{ current: 0 }, ...source.questionStreak ?? {} }
-    };
+  function resetPageContext() {
+    contextCache = null;
   }
-  function syncStateInPlace(target, snapshot) {
-    const nextState = normalizeState(snapshot);
-    for (const key of Object.keys(target)) {
-      delete target[key];
-    }
-    Object.assign(target, nextState);
-    return target;
-  }
-
-  // src/content/state/storage.js
-  async function loadState() {
-    const result = await chrome.storage.local.get(RV_STORAGE_KEY);
-    return normalizeState(result[RV_STORAGE_KEY]);
-  }
-  async function saveState(state) {
+  function readNextData() {
+    if (nextDataCache !== void 0) return nextDataCache;
+    nextDataCache = null;
     try {
-      const latest = await loadState();
-      const nextState = normalizeState({
-        ...latest,
-        ...state,
-        profile: {
-          ...state.profile ?? {},
-          ...latest.profile ?? {}
-        },
-        pageTime: {
-          ...latest.pageTime ?? {},
-          ...state.pageTime ?? {}
-        },
-        pageQuestionProgress: {
-          ...latest.pageQuestionProgress ?? {},
-          ...state.pageQuestionProgress ?? {}
-        },
-        questionDifficulty: {
-          ...latest.questionDifficulty ?? {},
-          ...state.questionDifficulty ?? {}
-        },
-        economy: {
-          ...latest.economy ?? {},
-          ...state.economy ?? {}
-        },
-        inventory: {
-          ...latest.inventory ?? {},
-          ...state.inventory ?? {}
-        },
-        streak: {
-          ...{ currentStreak: 0, lastStreakDate: null, longestStreak: 0 },
-          ...latest.streak ?? {},
-          ...state.streak ?? {}
-        }
-      });
-      syncStateInPlace(state, nextState);
-      await chrome.storage.local.set({ [RV_STORAGE_KEY]: nextState });
-      return true;
+      const node = document.querySelector(NEXT_DATA_SELECTOR);
+      if (node?.textContent) nextDataCache = JSON.parse(node.textContent);
     } catch (error) {
-      stopTrackingOnContextLoss();
-      return false;
+      nextDataCache = null;
     }
+    return nextDataCache;
+  }
+  function nextDataMatchesLocation(data) {
+    if (!data || typeof data.page !== "string") return false;
+    const query = data.query && typeof data.query === "object" ? data.query : {};
+    const segments = [];
+    for (const segment of data.page.split("/").filter(Boolean)) {
+      const dynamic = /^\[{1,2}(?:\.\.\.)?([^\]]+)\]{1,2}$/.exec(segment);
+      if (!dynamic) {
+        segments.push(segment);
+        continue;
+      }
+      const value = query[dynamic[1]];
+      if (value === void 0 || value === null || value === "") {
+        if (segment.startsWith("[[")) continue;
+        return false;
+      }
+      if (Array.isArray(value)) segments.push(...value.map((part) => String(part)));
+      else segments.push(String(value));
+    }
+    return normalizePath(`/${segments.join("/")}`) === getPageKey();
+  }
+  function parseRoute(pageKey) {
+    const segments = pageKey.split("/").filter(Boolean);
+    const subjectGroup = segments[0] ?? null;
+    const subjectSegment = segments[1] ?? null;
+    return {
+      subjectGroup,
+      // URL fallback only: `/ib-physics/hl` and `/ib-chemistry/hl` must not collide.
+      subjectSlug: subjectGroup && subjectSegment ? `${subjectGroup}/${subjectSegment}` : subjectGroup,
+      section: segments[2] ?? null,
+      topicSlug: segments.length >= 5 ? segments[3] : null,
+      subtopicSlug: segments.length >= 4 ? segments[segments.length - 1] : null
+    };
+  }
+  function findSubtopicTotal(subjectTree, subtopicId, subtopicSlug) {
+    const topics = Array.isArray(subjectTree?.topics) ? subjectTree.topics : [];
+    for (const topic of topics) {
+      const subtopics = Array.isArray(topic?.subtopics) ? topic.subtopics : [];
+      for (const subtopic of subtopics) {
+        const matches = subtopicId && subtopic?.id === subtopicId || !subtopicId && subtopicSlug && subtopic?.slug === subtopicSlug;
+        if (matches && Number.isFinite(subtopic?.num_questions)) return subtopic.num_questions;
+      }
+    }
+    return null;
+  }
+  function readQuestionsFromData(pageProps) {
+    const questions = /* @__PURE__ */ new Map();
+    const queries = Array.isArray(pageProps?.dehydratedState?.queries) ? pageProps.dehydratedState.queries : [];
+    for (const query of queries) {
+      const list = query?.state?.data?.questions;
+      if (!Array.isArray(list)) continue;
+      for (const item of list) {
+        if (!item?.id) continue;
+        const difficultyValue = item.difficulty?.value;
+        questions.set(String(item.id), {
+          ref: item.reference ?? null,
+          subtopicId: item.subtopicId ?? null,
+          difficultyLevel: typeof item.difficulty?.difficultyLevel === "string" ? item.difficulty.difficultyLevel.toLowerCase() : null,
+          difficultyValue: Number.isFinite(difficultyValue) ? difficultyValue : null,
+          maximumMark: Number.isFinite(item.maximumMark) ? item.maximumMark : null,
+          calculatorAllowed: typeof item.calculatorAllowed === "boolean" ? item.calculatorAllowed : null
+        });
+      }
+    }
+    return questions;
+  }
+  function buildContext(pageKey) {
+    const route = parseRoute(pageKey);
+    const context = {
+      pageKey,
+      subject: { slug: route.subjectSlug, name: prettifySlug(route.subjectGroup), shortName: null },
+      topic: { id: null, name: prettifySlug(route.topicSlug) },
+      subtopic: {
+        id: null,
+        slug: route.subtopicSlug,
+        name: prettifySlug(route.subtopicSlug),
+        total: null
+      },
+      questions: /* @__PURE__ */ new Map(),
+      skillKey: null,
+      source: "url"
+    };
+    const data = readNextData();
+    if (data && nextDataMatchesLocation(data)) {
+      const pageProps = data.props?.pageProps ?? {};
+      const inner = pageProps.pageProps ?? {};
+      const subject = pageProps.subjectPageLayoutProps?.subject;
+      if (subject) {
+        context.subject.name = subject.name ?? context.subject.name;
+        context.subject.shortName = subject.short_name ?? null;
+      }
+      if (inner.topic) {
+        context.topic = { id: inner.topic.id ?? null, name: inner.topic.name ?? context.topic.name };
+      }
+      if (inner.subtopic) {
+        const total = Number.isFinite(inner.subtopic.num_questions) ? inner.subtopic.num_questions : findSubtopicTotal(inner.subjectTree, inner.subtopic.id ?? null, context.subtopic.slug);
+        context.subtopic.id = inner.subtopic.id ?? null;
+        context.subtopic.name = inner.subtopic.name ?? context.subtopic.name;
+        context.subtopic.total = Number.isFinite(total) ? total : null;
+      }
+      context.questions = readQuestionsFromData(pageProps);
+      context.source = "next-data";
+    }
+    context.skillKey = context.subject.slug && context.subtopic.slug ? `${context.subject.slug}/${context.subtopic.slug}` : null;
+    return context;
+  }
+  function readPageContext() {
+    const pageKey = getPageKey();
+    if (contextCache && contextCache.pageKey === pageKey) return contextCache.context;
+    const context = buildContext(pageKey);
+    contextCache = { pageKey, context };
+    return context;
+  }
+  function getSkillPayload(context = readPageContext()) {
+    if (!context.skillKey) return null;
+    return {
+      key: context.skillKey,
+      subjectSlug: context.subject.slug,
+      subjectName: context.subject.name,
+      topicName: context.topic.name,
+      subtopicName: context.subtopic.name,
+      total: context.subtopic.total
+    };
+  }
+  function collectQuestions(pageKey = getPageKey()) {
+    const toggles = [...document.querySelectorAll(QUESTION_TOGGLE_SELECTOR)];
+    const questions = /* @__PURE__ */ new Map();
+    toggles.forEach((toggle, index) => {
+      const attrs = parseAnalyticsAttrs(toggle.getAttribute("data-analytics-attrs"));
+      const questionId = attrs.questionId || null;
+      const ref = attrs.questionRef || null;
+      const key = questionId ? `rv:${questionId}` : ref ? `ref:${ref}` : `${pageKey}#${index}`;
+      const completed = Boolean(toggle.querySelector(COMPLETE_ICON_SELECTOR));
+      const existing = questions.get(key);
+      if (existing) {
+        if (completed) existing.completed = true;
+        return;
+      }
+      questions.set(key, { key, questionId, ref, completed, index, element: toggle });
+    });
+    return questions;
+  }
+  function readCardMeta(questionId, toggleElement) {
+    const meta = { difficultyLevel: null, calculatorAllowed: null };
+    let card = questionId ? document.getElementById(questionId) : null;
+    if (!card && toggleElement) card = toggleElement.closest("[id]");
+    if (!card) return meta;
+    const nodes = [...card.querySelectorAll("p, span")].slice(0, 60);
+    for (const node of nodes) {
+      const text = (node.textContent ?? "").trim().toLowerCase();
+      if (!text || text.length > 20) continue;
+      if (meta.difficultyLevel === null && DIFFICULTY_WORDS.has(text)) meta.difficultyLevel = text;
+      if (meta.calculatorAllowed === null) {
+        if (text === "no calculator") meta.calculatorAllowed = false;
+        else if (text === "calculator") meta.calculatorAllowed = true;
+      }
+    }
+    return meta;
+  }
+  function getQuestionMeta(entry) {
+    const context = readPageContext();
+    const resolved = typeof entry === "string" ? collectQuestions(context.pageKey).get(entry) ?? null : entry ?? null;
+    const questionId = resolved?.questionId ?? null;
+    const fromData = questionId ? context.questions.get(questionId) ?? null : null;
+    const fromDom = fromData && fromData.difficultyLevel !== null && fromData.calculatorAllowed !== null ? { difficultyLevel: null, calculatorAllowed: null } : readCardMeta(questionId, resolved?.element ?? null);
+    return {
+      ref: resolved?.ref ?? fromData?.ref ?? null,
+      subjectSlug: context.subject.slug,
+      subtopicId: fromData?.subtopicId ?? context.subtopic.id ?? null,
+      skillKey: context.skillKey,
+      difficultyLevel: fromData?.difficultyLevel ?? fromDom.difficultyLevel,
+      difficultyValue: fromData?.difficultyValue ?? null,
+      maximumMark: fromData?.maximumMark ?? null,
+      calculatorAllowed: fromData?.calculatorAllowed ?? fromDom.calculatorAllowed
+    };
   }
 
-  // src/content/ui/badge.js
-  function renderBadge() {
-    if (document.getElementById("rv-gamifier-badge")) return;
-    const badge = document.createElement("div");
-    badge.id = "rv-gamifier-badge";
-    badge.textContent = "RV Gamifier active";
-    badge.style.position = "fixed";
-    badge.style.bottom = "16px";
-    badge.style.right = "16px";
-    badge.style.zIndex = "2147483647";
-    badge.style.padding = "10px 12px";
-    badge.style.borderRadius = "999px";
-    badge.style.background = "rgba(17, 24, 39, 0.94)";
-    badge.style.color = "#fff";
-    badge.style.fontFamily = "system-ui, sans-serif";
-    badge.style.fontSize = "12px";
-    badge.style.boxShadow = "0 8px 24px rgba(0, 0, 0, 0.18)";
-    badge.style.pointerEvents = "none";
-    document.documentElement.appendChild(badge);
+  // src/content/tracking/questions.js
+  function createQuestionTracker({ send: send2, ui, onPathChange }) {
+    let currentPageKey = getPageKey();
+    let observedPath = window.location.pathname;
+    let observer = null;
+    let debounceTimer = null;
+    let pollTimer = null;
+    let lastRunAt = 0;
+    let stopped = true;
+    let paused = false;
+    let syncing = false;
+    let resyncQueued = false;
+    let knownCompleted = null;
+    let lastProgress = null;
+    async function handleCompletion(entry) {
+      const meta = getQuestionMeta(entry);
+      const response = await send2({
+        type: "questionCompleted",
+        questionKey: entry.key,
+        pageKey: currentPageKey,
+        meta
+      });
+      if (!response?.ok) return false;
+      if (!response.effects?.awaitRating) return true;
+      try {
+        ui.queueRatingPopup({
+          questionKey: entry.key,
+          meta,
+          state: response.state,
+          onSubmit: (rating) => {
+            const event = {
+              type: "rateQuestion",
+              questionKey: entry.key,
+              understood: rating?.understood === true,
+              firstTry: rating?.firstTry === true
+            };
+            if (Number.isFinite(rating?.selfRating)) event.selfRating = rating.selfRating;
+            send2(event).catch(() => {
+            });
+          },
+          onSkip: () => {
+          }
+        });
+      } catch (error) {
+        console.warn("RV Gamifier: rating popup failed", error);
+      }
+      return true;
+    }
+    async function sync() {
+      if (stopped || paused) return;
+      if (syncing) {
+        resyncQueued = true;
+        return;
+      }
+      syncing = true;
+      lastRunAt = Date.now();
+      try {
+        const questions = collectQuestions(currentPageKey);
+        if (questions.size === 0) {
+          if (knownCompleted === null) knownCompleted = /* @__PURE__ */ new Set();
+          return;
+        }
+        const completedEntries = [...questions.values()].filter((entry) => entry.completed);
+        const completedKeys = completedEntries.map((entry) => entry.key);
+        if (knownCompleted === null) {
+          knownCompleted = new Set(completedKeys);
+        } else {
+          const newlyCompleted = completedEntries.filter((entry) => !knownCompleted.has(entry.key));
+          const nextKnown = new Set(completedKeys);
+          knownCompleted = nextKnown;
+          for (const entry of newlyCompleted) {
+            const delivered = await handleCompletion(entry);
+            if (!delivered) nextKnown.delete(entry.key);
+            if (stopped) return;
+          }
+        }
+        const completed = completedKeys.length;
+        const total = questions.size;
+        if (lastProgress && lastProgress.completed === completed && lastProgress.total === total) return;
+        lastProgress = { completed, total };
+        const context = readPageContext();
+        const skill = getSkillPayload(context);
+        const event = { type: "pageProgress", pageKey: currentPageKey, completed, total };
+        if (skill) event.skill = skill;
+        await send2(event);
+      } finally {
+        syncing = false;
+        if (resyncQueued && !stopped) {
+          resyncQueued = false;
+          sync().catch(() => {
+          });
+        }
+      }
+    }
+    function runSync() {
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      sync().catch((error) => console.warn("RV Gamifier: question sync failed", error));
+    }
+    function scheduleSync() {
+      if (stopped || paused) return;
+      if (Date.now() - lastRunAt >= QUESTION_SYNC_MAX_WAIT_MS) {
+        runSync();
+        return;
+      }
+      if (debounceTimer !== null) window.clearTimeout(debounceTimer);
+      debounceTimer = window.setTimeout(runSync, QUESTION_SYNC_DEBOUNCE_MS);
+    }
+    async function checkPathChange() {
+      const path = window.location.pathname;
+      if (path === observedPath) return false;
+      observedPath = path;
+      const nextPageKey = getPageKey();
+      if (nextPageKey === currentPageKey) return false;
+      const previousPageKey = currentPageKey;
+      currentPageKey = nextPageKey;
+      knownCompleted = null;
+      lastProgress = null;
+      resetPageContext();
+      if (typeof onPathChange === "function") {
+        await onPathChange({ previousPageKey, pageKey: nextPageKey });
+      }
+      return true;
+    }
+    function start() {
+      if (!stopped) return;
+      stopped = false;
+      paused = false;
+      observer = new MutationObserver(scheduleSync);
+      observer.observe(document.body ?? document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ["data-testid", "data-analytics-attrs"]
+      });
+      pollTimer = window.setInterval(() => {
+        checkPathChange().then(() => runSync()).catch((error) => console.warn("RV Gamifier: question poll failed", error));
+      }, QUESTION_POLL_INTERVAL_MS);
+      runSync();
+    }
+    function pause() {
+      paused = true;
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+    }
+    function resume() {
+      if (stopped) return;
+      paused = false;
+      runSync();
+    }
+    function stop() {
+      stopped = true;
+      paused = false;
+      if (observer) {
+        observer.disconnect();
+        observer = null;
+      }
+      if (debounceTimer !== null) {
+        window.clearTimeout(debounceTimer);
+        debounceTimer = null;
+      }
+      if (pollTimer !== null) {
+        window.clearInterval(pollTimer);
+        pollTimer = null;
+      }
+    }
+    return { start, stop, pause, resume, syncNow: runSync, getPageKey: () => currentPageKey };
   }
+
+  // src/content/tracking/time.js
+  function createTimeTracker({ send: send2, pageKey }) {
+    let currentPageKey = pageKey;
+    let pendingMs = 0;
+    let lastTick = Date.now();
+    let lastInputAt = Date.now();
+    let accruing = document.visibilityState === "visible";
+    let suspended = false;
+    let stopped = false;
+    let flushTimer = null;
+    const markActivity = () => {
+      lastInputAt = Date.now();
+    };
+    function collect() {
+      const now = Date.now();
+      const since = lastTick;
+      lastTick = now;
+      if (stopped || suspended || !accruing) return;
+      const idleBoundary = lastInputAt + IDLE_TIMEOUT_MS;
+      if (since >= idleBoundary) return;
+      let delta = Math.min(now, idleBoundary) - since;
+      if (!Number.isFinite(delta) || delta <= 0) return;
+      if (delta > MAX_TIME_DELTA_MS) delta = MAX_TIME_DELTA_MS;
+      pendingMs += delta;
+    }
+    async function flush({ force = false } = {}) {
+      collect();
+      if (pendingMs <= 0) return;
+      if (pendingMs < MIN_FLUSH_MS && !force) return;
+      const targetPageKey = currentPageKey;
+      while (pendingMs > 0) {
+        const elapsedMs = Math.min(Math.round(pendingMs), MAX_TIME_DELTA_MS);
+        pendingMs -= elapsedMs;
+        if (elapsedMs <= 0) break;
+        await send2({ type: "time", pageKey: targetPageKey, elapsedMs });
+      }
+      pendingMs = 0;
+    }
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        lastTick = Date.now();
+        lastInputAt = Date.now();
+        accruing = true;
+        return;
+      }
+      collect();
+      accruing = false;
+      flush({ force: true }).catch(() => {
+      });
+    };
+    function start() {
+      if (flushTimer !== null) return;
+      lastTick = Date.now();
+      lastInputAt = Date.now();
+      accruing = document.visibilityState === "visible";
+      for (const eventName of ACTIVITY_EVENTS) {
+        window.addEventListener(eventName, markActivity, { passive: true, capture: true });
+      }
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+      flushTimer = window.setInterval(() => {
+        flush().catch(() => {
+        });
+      }, SESSION_FLUSH_INTERVAL_MS);
+    }
+    async function setPageKey(nextPageKey) {
+      if (nextPageKey === currentPageKey) return;
+      await flush({ force: true });
+      currentPageKey = nextPageKey;
+      lastTick = Date.now();
+    }
+    function pause() {
+      collect();
+      suspended = true;
+    }
+    function resume() {
+      suspended = false;
+      lastTick = Date.now();
+      lastInputAt = Date.now();
+      accruing = document.visibilityState === "visible";
+    }
+    function stop() {
+      stopped = true;
+      if (flushTimer !== null) {
+        window.clearInterval(flushTimer);
+        flushTimer = null;
+      }
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      for (const eventName of ACTIVITY_EVENTS) {
+        window.removeEventListener(eventName, markActivity, { capture: true });
+      }
+    }
+    return { start, stop, flush, pause, resume, setPageKey, getPageKey: () => currentPageKey };
+  }
+
+  // src/content/ui/index.js
+  var ui_exports = {};
+  __export(ui_exports, {
+    attachStyles: () => attachStyles2,
+    presentEffects: () => presentEffects,
+    queueRatingPopup: () => queueRatingPopup2,
+    removeBadge: () => removeBadge2,
+    renderBadge: () => renderBadge2,
+    showWelcome: () => showWelcome2,
+    teardownUI: () => teardownUI
+  });
 
   // src/content/ui/styles.js
-  function attachGlassToastStyles() {
-    if (document.getElementById("rv-gamifier-panel-style")) return;
-    const style = document.createElement("style");
-    style.id = "rv-gamifier-panel-style";
-    style.textContent = `
+  var STYLE_ID = "rv-gamifier-panel-style";
+  var CSS = `
+    /* \u2500\u2500 Badge \u2500\u2500 */
+    #rv-gamifier-badge {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      z-index: 2147483647;
+      padding: 10px 12px;
+      border-radius: 999px;
+      background: rgba(17, 24, 39, 0.94);
+      color: #ffffff;
+      font-family: system-ui, sans-serif;
+      font-size: 12px;
+      line-height: 1;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      pointer-events: none;
+    }
+
+    /* \u2500\u2500 Glass toast \u2500\u2500 */
     .rv-glass-toast {
       position: fixed;
       top: 20px;
@@ -232,6 +737,7 @@
       line-height: 1;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
       pointer-events: auto;
+      flex-shrink: 0;
     }
     .rv-glass-toast__lede {
       margin: 12px 0 14px;
@@ -240,14 +746,16 @@
       line-height: 1.45;
       position: relative;
       z-index: 1;
+      min-height: 19px;
     }
     .rv-glass-toast__grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
       gap: 10px;
       position: relative;
       z-index: 1;
     }
+    .rv-glass-toast__grid:empty { display: none; }
     .rv-glass-toast__metric {
       padding: 10px;
       border-radius: 14px;
@@ -281,8 +789,56 @@
       background:
         linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06)),
         linear-gradient(160deg, rgba(92, 40, 0, 0.88), rgba(245, 158, 11, 0.72));
+      box-shadow:
+        0 20px 48px rgba(120, 53, 15, 0.3),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28);
     }
-@keyframes rv-levelup-badge-pulse {
+    .rv-glass-toast--violet .rv-glass-toast__card {
+      background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06)),
+        linear-gradient(160deg, rgba(49, 10, 101, 0.9), rgba(139, 92, 246, 0.72));
+      box-shadow:
+        0 20px 48px rgba(76, 29, 149, 0.32),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    .rv-glass-toast--enter .rv-glass-toast__card {
+      animation: rv-glass-toast-enter 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    .rv-glass-toast--exit .rv-glass-toast__card {
+      animation: rv-glass-toast-exit 320ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    }
+    @keyframes rv-glass-toast-enter {
+      0% {
+        opacity: 0;
+        transform: translate3d(24px, -18px, 0) scale(0.9) rotate(2deg);
+        filter: blur(8px);
+      }
+      60% {
+        opacity: 1;
+        transform: translate3d(0, 2px, 0) scale(1.015) rotate(0deg);
+        filter: blur(0);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+        filter: blur(0);
+      }
+    }
+    @keyframes rv-glass-toast-exit {
+      0% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+        filter: blur(0);
+      }
+      100% {
+        opacity: 0;
+        transform: translate3d(18px, -10px, 0) scale(0.94);
+        filter: blur(6px);
+      }
+    }
+
+    /* \u2500\u2500 Level-up \u2500\u2500 */
+    @keyframes rv-levelup-badge-pulse {
       0%   { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.85); transform: scale(1); }
       30%  { box-shadow: 0 0 0 10px rgba(234, 179, 8, 0.4); transform: scale(1.18); }
       60%  { box-shadow: 0 0 0 20px rgba(234, 179, 8, 0); transform: scale(1.08); }
@@ -311,6 +867,8 @@
     .rv-levelup-overlay__card {
       position: relative;
       width: min(420px, calc(100vw - 40px));
+      max-height: 94vh;
+      overflow: hidden;
       border-radius: 28px;
       color: #fefce8;
       background:
@@ -324,7 +882,6 @@
       padding: 36px 32px 28px;
       backdrop-filter: blur(20px) saturate(180%);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
-      overflow: hidden;
       text-align: center;
       transform: scale(0.82) translateY(20px);
       animation: rv-overlay-card-in 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -376,7 +933,7 @@
       font-weight: 900;
       line-height: 1;
       color: #fef08a;
-      text-shadow: 0 0 40px rgba(250, 204, 21, 0.6), 0 4px 16px rgba(0,0,0,0.4);
+      text-shadow: 0 0 40px rgba(250, 204, 21, 0.6), 0 4px 16px rgba(0, 0, 0, 0.4);
       position: relative;
       z-index: 1;
       animation: rv-num-pop 600ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
@@ -411,6 +968,7 @@
       padding: 10px 28px;
       font-size: 14px;
       font-weight: 600;
+      font-family: inherit;
       cursor: pointer;
       letter-spacing: 0.04em;
       transition: background 180ms, transform 100ms;
@@ -419,48 +977,8 @@
       background: rgba(234, 179, 8, 0.32);
       transform: scale(1.04);
     }
-    .rv-glass-toast--enter .rv-glass-toast__card {
-      animation: rv-glass-toast-enter 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-    .rv-glass-toast--exit .rv-glass-toast__card {
-      animation: rv-glass-toast-exit 320ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-    }
-    .rv-glass-toast--amber .rv-glass-toast__card {
-      box-shadow:
-        0 20px 48px rgba(120, 53, 15, 0.3),
-        inset 0 1px 0 rgba(255, 255, 255, 0.28);
-    }
-    @keyframes rv-glass-toast-enter {
-      0% {
-        opacity: 0;
-        transform: translate3d(24px, -18px, 0) scale(0.9) rotate(2deg);
-        filter: blur(8px);
-      }
-      60% {
-        opacity: 1;
-        transform: translate3d(0, 2px, 0) scale(1.015) rotate(0deg);
-        filter: blur(0);
-      }
-      100% {
-        opacity: 1;
-        transform: translate3d(0, 0, 0) scale(1);
-        filter: blur(0);
-      }
-    }
-    @keyframes rv-glass-toast-exit {
-      0% {
-        opacity: 1;
-        transform: translate3d(0, 0, 0) scale(1);
-        filter: blur(0);
-      }
-      100% {
-        opacity: 0;
-        transform: translate3d(18px, -10px, 0) scale(0.94);
-        filter: blur(6px);
-      }
-    }
 
-    /* \u2500\u2500 Difficulty popup \u2500\u2500 */
+    /* \u2500\u2500 Rating popup \u2500\u2500 */
     #rv-difficulty-popup {
       position: fixed;
       inset: 0;
@@ -468,6 +986,7 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 16px;
       background: rgba(2, 6, 23, 0.55);
       backdrop-filter: blur(4px);
       -webkit-backdrop-filter: blur(4px);
@@ -475,7 +994,9 @@
     }
     .rv-diff__card {
       position: relative;
-      width: min(380px, calc(100vw - 40px));
+      width: min(400px, calc(100vw - 40px));
+      max-height: calc(100vh - 32px);
+      overflow-y: auto;
       border-radius: 24px;
       color: #ecfeff;
       background:
@@ -488,12 +1009,13 @@
       padding: 20px 20px 18px;
       backdrop-filter: blur(18px) saturate(160%);
       -webkit-backdrop-filter: blur(18px) saturate(160%);
-      overflow: hidden;
       will-change: transform, opacity, filter;
+      outline: none;
     }
     .rv-diff__shine {
       position: absolute;
       inset: 0;
+      border-radius: inherit;
       background:
         radial-gradient(circle at top left, rgba(255, 255, 255, 0.32), transparent 30%),
         radial-gradient(circle at bottom right, rgba(255, 255, 255, 0.10), transparent 36%);
@@ -534,8 +1056,50 @@
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
       flex-shrink: 0;
     }
+    .rv-diff__chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 14px 0 0;
+      position: relative;
+      z-index: 1;
+    }
+    .rv-diff__chip {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(226, 232, 240, 0.86);
+      white-space: nowrap;
+    }
+    .rv-diff__chip--easy {
+      color: #86efac;
+      border-color: rgba(134, 239, 172, 0.45);
+      background: rgba(34, 197, 94, 0.14);
+    }
+    .rv-diff__chip--medium {
+      color: #fcd34d;
+      border-color: rgba(252, 211, 77, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+    }
+    .rv-diff__chip--hard {
+      color: #fca5a5;
+      border-color: rgba(252, 165, 165, 0.45);
+      background: rgba(239, 68, 68, 0.16);
+    }
+    .rv-diff__chip--ref {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.04em;
+      color: rgba(165, 243, 252, 0.92);
+      border-color: rgba(103, 232, 249, 0.32);
+      background: rgba(8, 145, 178, 0.18);
+    }
     .rv-diff__lede {
-      margin: 12px 0 16px;
+      margin: 14px 0 12px;
       color: rgba(226, 232, 240, 0.88);
       font-size: 13px;
       line-height: 1.45;
@@ -567,7 +1131,6 @@
     .rv-diff__slider-row {
       position: relative;
       z-index: 1;
-      margin-bottom: 0;
     }
     .rv-diff__slider {
       width: 100%;
@@ -578,7 +1141,7 @@
       border-radius: 999px;
       background: linear-gradient(to right, var(--rv-diff-fill, #4ade80) 0%, var(--rv-diff-fill, #4ade80) var(--rv-diff-pct, 50%), rgba(255, 255, 255, 0.22) var(--rv-diff-pct, 50%), rgba(255, 255, 255, 0.22) 100%);
       transition: background 180ms ease;
-      outline: none;
+      outline-offset: 6px;
       cursor: pointer;
     }
     .rv-diff__slider::-webkit-slider-thumb {
@@ -679,31 +1242,14 @@
       line-height: 1;
       transform-origin: center;
       margin: 0 2px;
-      transition: font-size 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .rv-diff__xp-val.rv-diff__xp-pop {
       animation: rv-diff-xp-pop 320ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     @keyframes rv-diff-xp-pop {
       0%   { transform: scale(1); }
-      35%  { transform: scale(1.72); }
+      35%  { transform: scale(1.5); }
       100% { transform: scale(1); }
-    }
-    #rv-difficulty-popup .rv-diff__card.rv-diff__shaking,
-    #rv-difficulty-popup.rv-diff--enter .rv-diff__card.rv-diff__shaking,
-    #rv-difficulty-popup.rv-diff--exit .rv-diff__card.rv-diff__shaking {
-      animation: rv-diff-shake 520ms cubic-bezier(0.36, 0.07, 0.19, 0.97) !important;
-    }
-    @keyframes rv-diff-shake {
-      0%,100% { opacity: 1; transform: translate3d(0,0,0) rotate(0deg); }
-      10%     { opacity: 1; transform: translate3d(-7px,0,0) rotate(-0.5deg); }
-      20%     { opacity: 1; transform: translate3d(8px,0,0) rotate(0.5deg); }
-      30%     { opacity: 1; transform: translate3d(-8px,-2px,0) rotate(-0.4deg); }
-      40%     { opacity: 1; transform: translate3d(7px,2px,0) rotate(0.4deg); }
-      50%     { opacity: 1; transform: translate3d(-5px,0,0) rotate(-0.3deg); }
-      60%     { opacity: 1; transform: translate3d(4px,0,0) rotate(0.2deg); }
-      70%     { opacity: 1; transform: translate3d(-3px,0,0); }
-      80%     { opacity: 1; transform: translate3d(2px,0,0); }
     }
     .rv-diff__actions {
       display: flex;
@@ -720,6 +1266,7 @@
       color: #082f49;
       font-size: 13px;
       font-weight: 700;
+      font-family: inherit;
       cursor: pointer;
     }
     .rv-diff__skip {
@@ -729,7 +1276,16 @@
       background: transparent;
       color: rgba(226, 232, 240, 0.78);
       font-size: 13px;
+      font-family: inherit;
       cursor: pointer;
+    }
+    .rv-diff__queue {
+      margin: 10px 0 0;
+      text-align: center;
+      font-size: 11px;
+      color: rgba(226, 232, 240, 0.45);
+      position: relative;
+      z-index: 1;
     }
     #rv-difficulty-popup.rv-diff--enter .rv-diff__card {
       animation: rv-diff-enter 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -747,7 +1303,7 @@
       100% { opacity: 0; transform: scale(0.92); filter: blur(4px); }
     }
 
-    /* \u2500\u2500 Welcome Screen \u2500\u2500 */
+    /* \u2500\u2500 Welcome screen \u2500\u2500 */
     #rv-welcome {
       position: fixed;
       inset: 0;
@@ -755,19 +1311,21 @@
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 16px;
       background: rgba(2, 6, 23, 0.78);
       backdrop-filter: blur(14px) saturate(140%);
       -webkit-backdrop-filter: blur(14px) saturate(140%);
       opacity: 0;
       transition: opacity 420ms ease;
+      font-family: system-ui, sans-serif;
+      overflow-y: auto;
     }
     #rv-welcome.rv-wc--enter { opacity: 1; }
     #rv-welcome.rv-wc--exit  { opacity: 0; }
     .rv-wc__card {
       position: relative;
-      width: min(860px, calc(100vw - 32px));
-      height: min(860px, calc(100vw - 32px));
-      max-height: 96vh;
+      width: min(860px, calc(100vw - 32px), calc(96vh - 32px));
+      height: min(860px, calc(100vw - 32px), calc(96vh - 32px));
       overflow: visible;
       border-radius: 50%;
       border: 1px solid rgba(255, 255, 255, 0.1);
@@ -786,6 +1344,7 @@
       transition:
         transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
         opacity 420ms ease;
+      outline: none;
     }
     #rv-welcome.rv-wc--enter .rv-wc__card {
       opacity: 1;
@@ -887,7 +1446,7 @@
     }
     @keyframes rv-wc-blink {
       0%  { color: #67e8f9; }
-      50% { color: rgba(0,0,0,0); }
+      50% { color: rgba(0, 0, 0, 0); }
     }
     .rv-wc__hero {
       text-align: center;
@@ -909,12 +1468,6 @@
       -webkit-background-clip: text;
       background: linear-gradient(135deg, #67e8f9, #37d3c2);
     }
-    .rv-wc__hero-title--glass {
-      background: linear-gradient(135deg, #bae6fd, #e0f2fe, #7dd3fc, #bae6fd);
-      background-size: 200% auto;
-      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
-      animation: rv-wc-shimmer-ice 4s linear infinite;
-    }
     .rv-wc__hero-title--bronze {
       background: linear-gradient(135deg, #cd7f32, #e8a96a);
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
@@ -934,9 +1487,15 @@
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
       animation: rv-wc-shimmer-ice 3.4s linear infinite;
     }
-    .rv-wc__hero-title--onyx {
+    .rv-wc__hero-title--diamond {
+      background: linear-gradient(135deg, #a5f3fc, #e0f2fe, #67e8f9, #a5f3fc);
+      background-size: 200% auto;
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+      animation: rv-wc-shimmer-ice 4s linear infinite;
+    }
+    .rv-wc__hero-title--grandmaster {
       font-family: Georgia, "Times New Roman", serif;
-      font-size: 30px;
+      font-size: 26px;
       background: linear-gradient(135deg, #22d3ee, #818cf8, #22d3ee);
       background-size: 200% auto;
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
@@ -970,6 +1529,11 @@
       z-index: 2;
       white-space: nowrap;
     }
+    .rv-wc__bubbles {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
     .rv-wc__bubble {
       position: absolute;
       top: 50%;
@@ -995,14 +1559,7 @@
       align-items: center;
       justify-content: center;
       gap: 2px;
-      transition: transform 160ms ease, box-shadow 160ms ease;
       cursor: default;
-    }
-    .rv-wc__bubble:hover {
-      box-shadow:
-        0 12px 32px rgba(2, 6, 23, 0.6),
-        inset 0 1px 0 rgba(255, 255, 255, 0.22),
-        0 0 0 1px rgba(103, 232, 249, 0.3);
     }
     .rv-wc__bubble-label {
       font-size: 10px;
@@ -1075,281 +1632,685 @@
       color: rgba(255, 255, 255, 0.8);
       border-color: rgba(255, 255, 255, 0.4);
     }
-  `;
+
+    /* Compact welcome: the orbit does not fit \u2014 stack it. */
+    @media (max-width: 860px), (max-height: 860px) {
+      #rv-welcome { align-items: flex-start; }
+      .rv-wc__card {
+        width: min(560px, calc(100vw - 24px));
+        height: auto;
+        max-height: none;
+        border-radius: 28px;
+        padding: 22px 18px 20px;
+        margin: auto;
+      }
+      .rv-wc__orbital {
+        flex-direction: column;
+        gap: 16px;
+        height: auto;
+      }
+      .rv-wc__ascii { display: none; }
+      .rv-wc__center-top {
+        position: static;
+        transform: none;
+        white-space: normal;
+      }
+      .rv-wc__bubbles {
+        position: static;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+      }
+      .rv-wc__bubble {
+        position: static;
+        transform: none !important;
+        margin: 0;
+        width: auto;
+        min-width: 92px;
+        height: auto;
+        border-radius: 16px;
+        padding: 10px 12px;
+      }
+      .rv-wc__actions {
+        position: static;
+        transform: none;
+        white-space: normal;
+      }
+    }
+    @media (max-width: 420px) {
+      .rv-wc__clock { font-size: 34px; }
+      .rv-wc__hero { font-size: 15px; }
+      .rv-wc__hero-title { font-size: 17px; }
+      .rv-diff__card { padding: 16px 14px 14px; }
+      .rv-levelup-overlay__level-num { font-size: 64px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #rv-levelup-overlay, #rv-levelup-overlay *,
+      #rv-difficulty-popup, #rv-difficulty-popup *,
+      #rv-welcome, #rv-welcome *,
+      .rv-glass-toast, .rv-glass-toast *,
+      #rv-gamifier-badge {
+        animation: none !important;
+        transition: none !important;
+      }
+      #rv-welcome,
+      #rv-levelup-overlay,
+      .rv-wc__card,
+      .rv-glass-toast__card,
+      .rv-levelup-overlay__card,
+      .rv-levelup-overlay__level-num {
+        opacity: 1 !important;
+        transform: none !important;
+      }
+      #rv-welcome.rv-wc--exit,
+      #rv-welcome.rv-wc--exit .rv-wc__card {
+        opacity: 0 !important;
+      }
+      .rv-levelup-overlay__particles { display: none !important; }
+      .rv-wc__colon { color: #67e8f9 !important; }
+    }
+`;
+  function attachStyles() {
+    if (document.getElementById(STYLE_ID)) return;
+    const style = document.createElement("style");
+    style.id = STYLE_ID;
+    style.textContent = CSS;
     document.documentElement.appendChild(style);
   }
-
-  // src/content/ui/welcome/helpers.js
-  function timeSince(iso) {
-    if (!iso) return "First visit!";
-    const diff = Date.now() - new Date(iso).getTime();
-    const mins = Math.floor(diff / 6e4);
-    if (mins < 2) return "Just now";
-    if (mins < 60) return `${mins}m ago`;
-    const hrs = Math.floor(mins / 60);
-    const rem = mins % 60;
-    return rem > 0 ? `${hrs}h ${rem}m ago` : `${hrs}h ago`;
+  function removeStyles() {
+    document.getElementById(STYLE_ID)?.remove();
   }
-  function formatTimeWc(seconds) {
-    if (!seconds) return "0m";
-    const h = Math.floor(seconds / 3600);
-    const m = Math.floor(seconds % 3600 / 60);
-    if (h > 0 && m > 0) return `${h}h ${m}m`;
-    if (h > 0) return `${h}h`;
-    return `${m}m`;
-  }
-  function getTopSubject(state) {
-    const pageTime = state.pageTime ?? {};
-    let topPath = null, topMs = 0;
-    for (const [path, ms] of Object.entries(pageTime)) {
-      if (ms > topMs) {
-        topMs = ms;
-        topPath = path;
-      }
+  function prefersReducedMotion() {
+    try {
+      return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+    } catch {
+      return false;
     }
-    if (!topPath || topMs < 1e4) return null;
-    const parts = topPath.split("/").filter(Boolean);
-    const raw = parts[parts.length - 1] ?? parts[parts.length - 2] ?? topPath;
-    const label = raw.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
-    return { label, time: topMs };
   }
-  var WC_DEER = `                      ____
-                 ____ \\__ \\
-                 \\__ \\__/ / __
-                 __/ ____ \\ \\ \\    ____
-                / __ \\__ \\ \\/ / __ \\__ \\
-           ____ \\ \\ \\__/ / __ \\/ / __/ / __
-      ____ \\__ \\ \\/ ____ \\/ / __/ / __ \\ \\ \\
-      \\__ \\__/ / __ \\__ \\__/ / __ \\ \\ \\ \\/
-      __/ ____ \\ \\ \\__/ ____ \\ \\ \\ \\/ / __
-     / __ \\__ \\ \\/ ____ \\__ \\ \\/ / __ \\/ /
-     \\ \\ \\__/ / __ \\__ \\__/ / __ \\ \\ \\__/
-      \\/ ____ \\/ / __/ ____ \\ \\ \\ \\/ ____
-         \\__ \\__/ / __ \\__ \\ \\/ / __ \\__ \\
-         __/ ____ \\ \\ \\__/ / __ \\/ / __/ / __
-        / __ \\__ \\ \\/ ____ \\/ / __/ / __ \\/ /
-        \\/ / __/ / __ \\__ \\__/ / __ \\/ / __/
-        __/ / __ \\ \\ \\__/ ____ \\ \\ \\__/ / __
-       / __ \\ \\ \\ \\/ ____ \\__ \\ \\/ ____ \\/ /
-       \\ \\ \\ \\/ / __ \\__ \\__/ / __ \\__ \\__/
-        \\/ / __ \\/ / __/ ____ \\ \\ \\__/
-           \\ \\ \\__/ / __ \\__ \\ \\/
-            \\/      \\ \\ \\__/ / __
-                     \\/ ____ \\/ /
-                        \\__ \\__/
-                        __/`;
 
-  // src/content/ui/welcome/index.js
-  var WC_LEVEL_TITLES = [
-    { minLevel: 1, title: "Glassborn Novice" },
-    { minLevel: 3, title: "Copper Initiate" },
-    { minLevel: 5, title: "Bronze Scholar" },
-    { minLevel: 8, title: "Silver Analyst" },
-    { minLevel: 12, title: "Gold Strategist" },
-    { minLevel: 18, title: "Platinum Tactician" },
-    { minLevel: 25, title: "Emerald Architect" },
-    { minLevel: 33, title: "Sapphire Commander" },
-    { minLevel: 40, title: "Diamond Virtuoso" },
-    { minLevel: 47, title: "Onyx Grandmaster" },
-    { minLevel: 50, title: "Revision Sovereign" }
-  ];
-  var WC_TIME_TITLES = [
-    { title: "Hour Forger", seconds: 3600 },
-    { title: "Day Tamer", seconds: 10800 },
-    { title: "Epoch Keeper", seconds: 21600 },
-    { title: "Platinum Continuum", seconds: 43200 },
-    { title: "Onyx Ascendant", seconds: 86400 },
-    { title: "Bank Initiate", seconds: 1800, qbOnly: true },
-    { title: "Past Paper Hunter", seconds: 7200, qbOnly: true },
-    { title: "Markscheme Tyrant", seconds: 18e3, qbOnly: true },
-    { title: "Platinum Examiner", seconds: 36e3, qbOnly: true },
-    { title: "Onyx Invigilator", seconds: 72e3, qbOnly: true },
-    { title: "Subject Scout", seconds: 1800, subjectOnly: true },
-    { title: "Subject Keeper", seconds: 7200, subjectOnly: true },
-    { title: "Chronos Lord", seconds: 18e3, subjectOnly: true },
-    { title: "Platinum Savant", seconds: 36e3, subjectOnly: true },
-    { title: "Onyx Oracle", seconds: 72e3, subjectOnly: true }
-  ];
-  var WC_TITLE_TIERS = {
-    "Glassborn Novice": "glass",
-    "Copper Initiate": "bronze",
-    "Bronze Scholar": "bronze",
-    "Silver Analyst": "silver",
-    "Gold Strategist": "gold",
-    "Platinum Tactician": "platinum",
-    "Emerald Architect": "gold",
-    "Sapphire Commander": "platinum",
-    "Diamond Virtuoso": "platinum",
-    "Onyx Grandmaster": "onyx",
-    "Revision Sovereign": "onyx",
-    "Hour Forger": "bronze",
-    "Day Tamer": "silver",
-    "Epoch Keeper": "gold",
-    "Platinum Continuum": "platinum",
-    "Onyx Ascendant": "onyx",
-    "Bank Initiate": "bronze",
-    "Past Paper Hunter": "silver",
-    "Markscheme Tyrant": "gold",
-    "Platinum Examiner": "platinum",
-    "Onyx Invigilator": "onyx",
-    "Subject Scout": "bronze",
-    "Subject Keeper": "silver",
-    "Chronos Lord": "gold",
-    "Platinum Savant": "platinum",
-    "Onyx Oracle": "onyx"
+  // src/content/ui/badge.js
+  var BADGE_ID = "rv-gamifier-badge";
+  var PULSE_CLASS = "rv-levelup-badge-pulse";
+  var pulseTimer = null;
+  function renderBadge() {
+    if (document.getElementById(BADGE_ID)) return;
+    attachStyles();
+    const badge = document.createElement("div");
+    badge.id = BADGE_ID;
+    badge.textContent = "RV Gamifier active";
+    document.documentElement.appendChild(badge);
+  }
+  function removeBadge() {
+    if (pulseTimer !== null) {
+      window.clearTimeout(pulseTimer);
+      pulseTimer = null;
+    }
+    document.getElementById(BADGE_ID)?.remove();
+  }
+  function pulseBadge() {
+    const badge = document.getElementById(BADGE_ID);
+    if (!badge) return;
+    if (pulseTimer !== null) window.clearTimeout(pulseTimer);
+    badge.classList.remove(PULSE_CLASS);
+    void badge.offsetWidth;
+    badge.classList.add(PULSE_CLASS);
+    pulseTimer = window.setTimeout(() => {
+      pulseTimer = null;
+      document.getElementById(BADGE_ID)?.classList.remove(PULSE_CLASS);
+    }, 900);
+  }
+
+  // src/content/ui/html.js
+  var HTML_ESCAPES = {
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;"
   };
-  function buildWelcomeScreen(state) {
-    if (document.getElementById("rv-welcome")) return null;
-    const level = state.progression?.level ?? 1;
-    let levelTitle = WC_LEVEL_TITLES[0].title;
-    for (const entry of WC_LEVEL_TITLES) {
-      if (level >= entry.minLevel) levelTitle = entry.title;
+  function escapeHtml(value) {
+    if (value === null || value === void 0) return "";
+    return String(value).replace(/[&<>"']/g, (char) => HTML_ESCAPES[char]);
+  }
+
+  // src/content/ui/toast.js
+  var queue = [];
+  var active = null;
+  var blockCount = 0;
+  var seq = 0;
+  function blockToasts() {
+    blockCount += 1;
+  }
+  function unblockToasts() {
+    blockCount = Math.max(0, blockCount - 1);
+    pump();
+  }
+  function queueToast(spec) {
+    if (!spec) return;
+    queue.push(spec);
+    pump();
+  }
+  function clearToasts() {
+    queue = [];
+    if (active) {
+      const current = active;
+      active = null;
+      current.destroy();
     }
-    const getActiveTitle = () => {
-      const override = state.profile?.titleOverride;
-      if (!override) return levelTitle;
-      const levelMatch = WC_LEVEL_TITLES.find((t) => t.title === override);
-      if (levelMatch && level >= levelMatch.minLevel) return override;
-      const totalSeconds = state.timeSpentSeconds ?? 0;
-      const pageTime = state.pageTime ?? {};
-      const qbSeconds = Object.entries(pageTime).filter(([k]) => k.includes("questionbank")).reduce((sum, [, ms]) => sum + Math.floor(ms / 1e3), 0);
-      const subjectSeconds = Math.max(
-        ...Object.values(pageTime).map((ms) => Math.floor(ms / 1e3)),
-        0
-      );
-      const timeMatch = WC_TIME_TITLES.find((t) => t.title === override);
-      if (timeMatch) {
-        const relevant = timeMatch.qbOnly ? qbSeconds : timeMatch.subjectOnly ? subjectSeconds : totalSeconds;
-        if (relevant >= timeMatch.seconds) return override;
-      }
-      return levelTitle;
-    };
-    const name = state.profile?.name || null;
-    const heroName = name ? `${name},` : "Welcome,";
-    const heroTitle = getActiveTitle();
-    const titleTier = WC_TITLE_TIERS[heroTitle] || "bronze";
-    const since = timeSince(state.lastSeenAt);
-    const totalTime = formatTimeWc(state.timeSpentSeconds ?? 0);
-    const achievements = (state.achievements ?? []).length;
-    const streak = state.streak?.currentStreak ?? 0;
-    const longestStreak = state.streak?.longestStreak ?? 0;
-    const topSubject = getTopSubject(state);
-    const topSubjectLabel = topSubject ? topSubject.label : "None yet";
-    const topSubjectSub = topSubject ? formatTimeWc(Math.floor(topSubject.time / 1e3)) : "Study to unlock";
-    const streakLabel = streak > 0 ? `${streak} day${streak !== 1 ? "s" : ""}` : "0 days";
-    const streakSub = streak > 0 ? `Best: ${longestStreak}d` : "Complete a question";
-    const bubbles = [
-      { label: "Time", value: totalTime, sub: "total", deg: 330 },
-      { label: "Level", value: `${level}`, sub: heroTitle, deg: 30 },
-      { label: "Badges", value: `${achievements}`, sub: "unlocked", deg: 90 },
-      { label: "Streak", value: streakLabel, sub: streakSub, deg: 150 },
-      { label: "Subject", value: topSubjectLabel, sub: topSubjectSub, deg: 210 },
-      { label: "Seen", value: since, sub: "last session", deg: 270 }
-    ];
-    const R = 360;
-    const bubbleHtml = bubbles.map(({ label, value, sub, deg }) => {
-      const rad = (deg - 90) * Math.PI / 180;
-      const x = Math.round(R * Math.cos(rad));
-      const y = Math.round(R * Math.sin(rad));
-      return `<div class="rv-wc__bubble" style="transform:translate(${x}px,${y}px)">
-      <span class="rv-wc__bubble-label">${label}</span>
-      <strong class="rv-wc__bubble-value">${value}</strong>
-      <em class="rv-wc__bubble-sub">${sub}</em>
-    </div>`;
-    }).join("");
-    const screen = document.createElement("div");
-    screen.id = "rv-welcome";
-    screen.innerHTML = `
-    <div class="rv-wc__card">
-      <div class="rv-wc__blob rv-wc__blob--a"></div>
-      <div class="rv-wc__blob rv-wc__blob--b"></div>
-      <div class="rv-wc__shine"></div>
-      <div class="rv-wc__orbital">
-        <pre class="rv-wc__ascii">${WC_DEER}</pre>
-        <div class="rv-wc__center-top">
-          <div class="rv-wc__clock"><span class="rv-wc__hhmm">00</span><span class="rv-wc__colon">:</span><span class="rv-wc__hhmm">00</span></div>
-          <div class="rv-wc__hero">
-            <span class="rv-wc__hero-name">${heroName}</span>
-            <span class="rv-wc__hero-title rv-wc__hero-title--${titleTier}">${heroTitle}</span>
-          </div>
+  }
+  function pump() {
+    if (active || blockCount > 0 || queue.length === 0) return;
+    const spec = queue.shift();
+    active = mountToast(spec, () => {
+      active = null;
+      pump();
+    });
+    if (!active) pump();
+  }
+  function buildToast({ eyebrow, title, lede, metrics = [], accent = "teal" }) {
+    seq += 1;
+    const panel = document.createElement("div");
+    panel.id = `rv-glass-toast-${seq}`;
+    panel.className = `rv-glass-toast rv-glass-toast--${escapeHtml(accent)}`;
+    const metricsHtml = metrics.map(
+      (metric) => `
+        <div class="rv-glass-toast__metric">
+          <span>${escapeHtml(metric.label)}</span>
+          <strong>${escapeHtml(metric.value)}</strong>
+        </div>`
+    ).join("");
+    panel.innerHTML = `
+    <div class="rv-glass-toast__card" role="status" aria-live="polite">
+      <div class="rv-glass-toast__shine"></div>
+      <div class="rv-glass-toast__header">
+        <div>
+          <p class="rv-glass-toast__eyebrow">${escapeHtml(eyebrow)}</p>
+          <h2></h2>
         </div>
-        ${bubbleHtml}
+        <button type="button" aria-label="Dismiss" class="rv-glass-toast__close">\xD7</button>
       </div>
-      <div class="rv-wc__actions">
-        <button class="rv-wc__dismiss" type="button">Let's go \u2192</button>
-        <button class="rv-wc__disable" type="button">Disable for this session</button>
-      </div>
+      <p class="rv-glass-toast__lede"></p>
+      <div class="rv-glass-toast__grid">${metricsHtml}</div>
     </div>
   `;
-    return screen;
+    return { panel, title: title ?? "", lede: lede ?? "" };
   }
-  function mountWelcomeScreen(screen, { onDisable = null } = {}) {
-    attachGlassToastStyles();
-    let clockInterval = null;
-    const clockEl = screen.querySelector(".rv-wc__clock");
-    const hhEl = clockEl ? clockEl.querySelectorAll(".rv-wc__hhmm") : [];
-    const updateClock = () => {
-      if (!clockEl) return;
-      const now = /* @__PURE__ */ new Date();
-      if (hhEl[0]) hhEl[0].textContent = String(now.getHours()).padStart(2, "0");
-      if (hhEl[1]) hhEl[1].textContent = String(now.getMinutes()).padStart(2, "0");
+  function mountToast(spec, onDone) {
+    attachStyles();
+    const { panel, title, lede } = buildToast(spec);
+    const autoDismissMs = Number(spec.autoDismissMs) > 0 ? Number(spec.autoDismissMs) : 4200;
+    let removalTimer = null;
+    let autoDismissTimer = null;
+    let fillFrame = null;
+    let finished = false;
+    const cleanup = () => {
+      if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
+      if (removalTimer !== null) window.clearTimeout(removalTimer);
+      if (fillFrame !== null) window.cancelAnimationFrame(fillFrame);
+      autoDismissTimer = null;
+      removalTimer = null;
+      fillFrame = null;
+      window.removeEventListener("keydown", onKeyDown);
+      panel.removeEventListener("animationend", onAnimationEnd);
     };
-    updateClock();
-    clockInterval = setInterval(updateClock, 6e4);
+    const finish = () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      panel.remove();
+      onDone();
+    };
     const dismiss = () => {
-      clearInterval(clockInterval);
-      screen.classList.remove("rv-wc--enter");
-      screen.classList.add("rv-wc--exit");
-      setTimeout(() => {
-        if (screen.parentNode) screen.parentNode.removeChild(screen);
-      }, 420);
+      if (finished || panel.classList.contains("rv-glass-toast--exit")) return;
+      panel.classList.remove("rv-glass-toast--enter");
+      panel.classList.add("rv-glass-toast--exit");
+      if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
+      removalTimer = window.setTimeout(finish, 340);
     };
-    document.documentElement.appendChild(screen);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => screen.classList.add("rv-wc--enter"));
+    function onKeyDown(event) {
+      if (event.key === "Escape") dismiss();
+    }
+    function onAnimationEnd(event) {
+      if (event.animationName === "rv-glass-toast-exit") finish();
+    }
+    panel.querySelector(".rv-glass-toast__close")?.addEventListener("click", dismiss);
+    panel.addEventListener("animationend", onAnimationEnd);
+    window.addEventListener("keydown", onKeyDown);
+    panel.classList.add("rv-glass-toast--enter");
+    document.documentElement.appendChild(panel);
+    fillFrame = window.requestAnimationFrame(() => {
+      fillFrame = null;
+      const heading = panel.querySelector(".rv-glass-toast__card h2");
+      const ledeEl = panel.querySelector(".rv-glass-toast__lede");
+      if (heading) heading.textContent = title;
+      if (ledeEl) ledeEl.textContent = lede;
     });
-    screen.querySelector(".rv-wc__dismiss").addEventListener("click", dismiss);
-    screen.querySelector(".rv-wc__disable").addEventListener("click", () => {
-      chrome.storage.local.set({ rv_gamifier_disabled: true });
-      dismiss();
-      if (typeof onDisable === "function") onDisable();
-    });
-    screen.addEventListener("click", (e) => {
-      if (e.target === screen) dismiss();
-    });
-    const onKeyDown = (e) => {
-      if (e.key === "Escape") {
-        window.removeEventListener("keydown", onKeyDown);
-        dismiss();
+    autoDismissTimer = window.setTimeout(dismiss, autoDismissMs);
+    return {
+      dismiss,
+      destroy: () => {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        panel.remove();
       }
     };
-    window.addEventListener("keydown", onKeyDown);
-    return dismiss;
   }
 
-  // src/content/utils/audio.js
-  function playExtensionSound(fileName, volume = 0.55) {
-    if (typeof chrome === "undefined" || !chrome.runtime?.getURL) return;
-    const audio = new Audio(chrome.runtime.getURL(fileName));
-    audio.volume = volume;
-    audio.play().catch(() => {
-    });
+  // src/core/xp.js
+  var RANKS = [
+    { id: "bronze", name: "Bronze", minLevel: 1 },
+    { id: "silver", name: "Silver", minLevel: 10 },
+    { id: "gold", name: "Gold", minLevel: 20 },
+    { id: "platinum", name: "Platinum", minLevel: 30 },
+    { id: "diamond", name: "Diamond", minLevel: 40 },
+    { id: "grandmaster", name: "Grandmaster", minLevel: 50 }
+  ];
+  function finite(value, fallback = 0) {
+    const num = Number(value);
+    return Number.isFinite(num) ? num : fallback;
   }
-
-  // src/content/gamification/levelup.js
-  function onLevelUp(prevLevel, newLevel, state) {
-    pulseLevelBadge(state);
-    playLevelUpSound();
-    if (newLevel % 5 === 0) {
-      showLevelUpOverlay(newLevel);
+  function rankForLevel(level) {
+    const safe = Math.min(MAX_LEVEL, Math.max(1, Math.floor(finite(level, 1))));
+    let index = 0;
+    for (let i = 0; i < RANKS.length; i += 1) {
+      if (safe >= RANKS[i].minLevel) index = i;
     }
+    const rank = RANKS[index];
+    const next = RANKS[index + 1] ?? null;
+    return {
+      id: rank.id,
+      name: rank.name,
+      minLevel: rank.minLevel,
+      nextName: next ? next.name : null,
+      nextMinLevel: next ? next.minLevel : null
+    };
   }
-  function pulseLevelBadge(state) {
-    state.levelUpPending = true;
+  function calcQuestionXP({
+    rvDifficulty = null,
+    maximumMark = null,
+    selfRating = null,
+    understood = null,
+    firstTry = null,
+    questionStreak = 0,
+    dayStreak = 0
+  } = {}) {
+    const rv = finite(rvDifficulty, NaN);
+    const self = finite(selfRating, NaN);
+    let difficultyPoints;
+    let source;
+    if (Number.isFinite(rv) && rv > 0) {
+      difficultyPoints = Math.min(100, Math.max(0, rv));
+      source = "rv";
+    } else if (Number.isFinite(self) && self > 0) {
+      difficultyPoints = Math.min(100, Math.max(0, self * 20));
+      source = "self";
+    } else {
+      difficultyPoints = 20;
+      source = "default";
+    }
+    const mark = finite(maximumMark, NaN);
+    const markFactor = Number.isFinite(mark) && mark > 0 ? Math.min(1.5, Math.max(0.75, 0.75 + mark / 16)) : 1;
+    const base = Math.max(1, Math.round(difficultyPoints * markFactor));
+    const firstTryMult = firstTry === true ? 1.5 : 1;
+    const understoodMult = understood === false ? 0.5 : 1;
+    const qStreak = Math.max(0, Math.floor(finite(questionStreak, 0)));
+    const dStreak = Math.max(0, Math.floor(finite(dayStreak, 0)));
+    const questionStreakMult = 1 + qStreak * 0.1;
+    const dayStreakMult = 1 + dStreak * 0.1;
+    const rawMultiplier = firstTryMult * understoodMult * questionStreakMult * dayStreakMult;
+    const multiplier = Math.min(MAX_XP_MULTIPLIER, rawMultiplier);
+    const total = Math.max(1, Math.round(base * multiplier));
+    return {
+      base,
+      difficultyPoints,
+      difficultySource: source,
+      markFactor,
+      firstTryMult,
+      understoodMult,
+      questionStreakMult,
+      dayStreakMult,
+      multiplier,
+      rawMultiplier,
+      capped: rawMultiplier > MAX_XP_MULTIPLIER,
+      questionStreak: qStreak,
+      dayStreak: dStreak,
+      total
+    };
   }
-  function playLevelUpSound() {
-    playExtensionSound("levelup.mp3", 0.55);
+
+  // src/content/ui/difficulty-popup.js
+  var POPUP_ID = "rv-difficulty-popup";
+  var FOCUSABLE = 'button, input, [href], select, textarea, [tabindex]:not([tabindex="-1"])';
+  var queue2 = [];
+  var active2 = null;
+  function queueRatingPopup(entry) {
+    if (!entry || !entry.questionKey) return;
+    if (active2?.questionKey === entry.questionKey) return;
+    if (queue2.some((pending) => pending.questionKey === entry.questionKey)) return;
+    queue2.push(entry);
+    pump2();
+    updateQueueHint();
   }
+  function clearRatingPopups() {
+    queue2 = [];
+    if (active2) {
+      const current = active2;
+      active2 = null;
+      current.destroy();
+    }
+    document.getElementById(POPUP_ID)?.remove();
+  }
+  function pump2() {
+    if (active2 || queue2.length === 0) return;
+    const entry = queue2.shift();
+    active2 = mountRatingPopup(entry, () => {
+      active2 = null;
+      pump2();
+      updateQueueHint();
+    });
+    if (!active2) pump2();
+  }
+  function updateQueueHint() {
+    const hint = document.querySelector(`#${POPUP_ID} .rv-diff__queue`);
+    if (!hint) return;
+    hint.textContent = queue2.length > 0 ? `${queue2.length} more question${queue2.length === 1 ? "" : "s"} waiting` : "";
+  }
+  function difficultyClass(level) {
+    if (level === "easy" || level === "medium" || level === "hard") return level;
+    return "";
+  }
+  function sliderColor(value) {
+    const stops = [
+      [0, [74, 222, 128]],
+      [2.5, [251, 146, 60]],
+      [5, [220, 38, 38]]
+    ];
+    const clamped = Math.max(0, Math.min(5, Number(value) || 0));
+    let lower = stops[0];
+    let upper = stops[stops.length - 1];
+    for (let i = 0; i < stops.length - 1; i += 1) {
+      if (clamped >= stops[i][0] && clamped <= stops[i + 1][0]) {
+        lower = stops[i];
+        upper = stops[i + 1];
+        break;
+      }
+    }
+    const span = upper[0] - lower[0] || 1;
+    const t = (clamped - lower[0]) / span;
+    const channel = (index) => Math.round(lower[1][index] + (upper[1][index] - lower[1][index]) * t);
+    return `rgb(${channel(0)}, ${channel(1)}, ${channel(2)})`;
+  }
+  function buildChips(meta) {
+    const chips = [];
+    const level = difficultyClass(meta.difficultyLevel);
+    const hasValue = meta.difficultyValue !== null && meta.difficultyValue !== void 0 && Number.isFinite(Number(meta.difficultyValue));
+    if (level) {
+      const value = hasValue ? ` \xB7 ${Number(meta.difficultyValue)}` : "";
+      chips.push(`<span class="rv-diff__chip rv-diff__chip--${level}">${escapeHtml(level)}${escapeHtml(value)}</span>`);
+    } else if (hasValue) {
+      chips.push(`<span class="rv-diff__chip">difficulty ${escapeHtml(Number(meta.difficultyValue))}</span>`);
+    }
+    const marks = Number(meta.maximumMark);
+    if (Number.isFinite(marks) && marks > 0) {
+      chips.push(`<span class="rv-diff__chip">${escapeHtml(marks)} mark${marks === 1 ? "" : "s"}</span>`);
+    }
+    if (meta.calculatorAllowed === true) {
+      chips.push('<span class="rv-diff__chip">calculator</span>');
+    } else if (meta.calculatorAllowed === false) {
+      chips.push('<span class="rv-diff__chip">no calculator</span>');
+    }
+    if (meta.ref) {
+      chips.push(`<span class="rv-diff__chip rv-diff__chip--ref">${escapeHtml(meta.ref)}</span>`);
+    }
+    return chips.join("");
+  }
+  function mountRatingPopup(entry, onDone) {
+    attachStyles();
+    const meta = entry.meta ?? {};
+    const state = entry.state ?? {};
+    const reduced = prefersReducedMotion();
+    const needsSelfRating = meta.difficultyValue === null || meta.difficultyValue === void 0;
+    const questionStreak = Number(state.questionStreak?.current) || 0;
+    const dayStreak = Number(state.streak?.currentStreak) || 0;
+    const alreadyAwarded = Number(state.questions?.[entry.questionKey]?.xp) || 0;
+    const toggles = { firstTry: false, understood: false };
+    let selfRating = 3;
+    const titleId = "rv-diff-title";
+    const sliderHtml = needsSelfRating ? `
+      <div class="rv-diff__val-display">
+        <span class="rv-diff__val">3</span>
+        <span class="rv-diff__val-label">/ 5</span>
+      </div>
+      <div class="rv-diff__slider-row">
+        <input class="rv-diff__slider" type="range" min="0" max="5" step="1" value="3"
+          aria-label="How hard was this question, 0 easiest to 5 hardest" aria-valuetext="3 of 5" />
+      </div>` : "";
+    const popup = document.createElement("div");
+    popup.id = POPUP_ID;
+    popup.innerHTML = `
+    <div class="rv-diff__card" role="dialog" aria-modal="true" aria-labelledby="${titleId}" tabindex="-1">
+      <div class="rv-diff__shine"></div>
+      <div class="rv-diff__header">
+        <div>
+          <p class="rv-diff__eyebrow">Question complete</p>
+          <h2 id="${titleId}">How did it go?</h2>
+        </div>
+        <button type="button" class="rv-diff__close" aria-label="Skip rating">\xD7</button>
+      </div>
+      <div class="rv-diff__chips">${buildChips(meta)}</div>
+      <p class="rv-diff__lede">${needsSelfRating ? "Revision Village did not publish a difficulty for this one \u2014 rate it yourself." : "Two quick taps and your XP is banked."}</p>
+      ${sliderHtml}
+      <div class="rv-diff__toggles">
+        <button type="button" class="rv-diff__toggle" data-key="firstTry" aria-pressed="false">
+          <span class="rv-diff__toggle-dot"></span><span>Got it first try?</span>
+        </button>
+        <button type="button" class="rv-diff__toggle" data-key="understood" aria-pressed="false">
+          <span class="rv-diff__toggle-dot"></span><span>Understood it?</span>
+        </button>
+      </div>
+      <div class="rv-diff__xp-preview">
+        <div class="rv-diff__xp-row">
+          <span class="rv-diff__xp-label">You earn</span>
+          <span class="rv-diff__xp-val">+0</span>
+          <span class="rv-diff__xp-label">XP</span>
+        </div>
+        <div class="rv-diff__xp-formula"></div>
+      </div>
+      <div class="rv-diff__actions">
+        <button type="button" class="rv-diff__skip">Skip</button>
+        <button type="button" class="rv-diff__submit">Save &amp; earn XP</button>
+      </div>
+      <p class="rv-diff__queue"></p>
+    </div>
+  `;
+    const card = popup.querySelector(".rv-diff__card");
+    const slider = popup.querySelector(".rv-diff__slider");
+    const valDisplay = popup.querySelector(".rv-diff__val");
+    const xpVal = popup.querySelector(".rv-diff__xp-val");
+    const xpFormula = popup.querySelector(".rv-diff__xp-formula");
+    const toggleButtons = [...popup.querySelectorAll(".rv-diff__toggle")];
+    const previousFocus = document.activeElement;
+    let finished = false;
+    let exitTimer = null;
+    let enterFrame = null;
+    let popTimer = null;
+    const computeTotal = () => {
+      try {
+        const result = calcQuestionXP({
+          rvDifficulty: needsSelfRating ? null : Number(meta.difficultyValue),
+          maximumMark: Number.isFinite(Number(meta.maximumMark)) ? Number(meta.maximumMark) : null,
+          selfRating: needsSelfRating ? selfRating : null,
+          understood: toggles.understood,
+          firstTry: toggles.firstTry,
+          questionStreak,
+          dayStreak
+        });
+        const total = Number(result?.total);
+        return Number.isFinite(total) ? total : null;
+      } catch {
+        return null;
+      }
+    };
+    let lastShown = null;
+    const updatePreview = () => {
+      const total = computeTotal();
+      if (total === null) {
+        if (xpVal) xpVal.textContent = "+?";
+        if (xpFormula) xpFormula.textContent = "";
+        return;
+      }
+      const gain = Math.max(0, Math.round(total - alreadyAwarded));
+      if (xpVal) {
+        xpVal.textContent = `+${gain}`;
+        if (!reduced && lastShown !== null && lastShown !== gain) {
+          if (popTimer !== null) window.clearTimeout(popTimer);
+          xpVal.classList.remove("rv-diff__xp-pop");
+          void xpVal.offsetWidth;
+          xpVal.classList.add("rv-diff__xp-pop");
+          popTimer = window.setTimeout(() => xpVal.classList.remove("rv-diff__xp-pop"), 340);
+        }
+      }
+      lastShown = gain;
+      if (xpFormula) {
+        xpFormula.textContent = alreadyAwarded > 0 ? `${Math.round(total)} XP total \xB7 ${Math.round(alreadyAwarded)} already banked` : `${Math.round(total)} XP total for this question`;
+      }
+    };
+    const updateSliderVisuals = () => {
+      if (!slider) return;
+      const value = Number(slider.value);
+      const color = sliderColor(value);
+      slider.style.setProperty("--rv-diff-fill", color);
+      slider.style.setProperty("--rv-diff-pct", `${value / 5 * 100}%`);
+      slider.setAttribute("aria-valuetext", `${value} of 5`);
+      if (valDisplay) {
+        valDisplay.textContent = String(value);
+        valDisplay.style.color = color;
+      }
+    };
+    const focusables = () => [...card.querySelectorAll(FOCUSABLE)].filter(
+      (el) => !el.disabled && el.getClientRects().length > 0
+    );
+    const finish = (callback) => {
+      if (finished) return;
+      finished = true;
+      try {
+        if (typeof callback === "function") callback();
+      } catch {
+      }
+      window.removeEventListener("keydown", onWindowKey, true);
+      window.removeEventListener("keyup", onWindowKey, true);
+      window.removeEventListener("keypress", onWindowKey, true);
+      if (popTimer !== null) window.clearTimeout(popTimer);
+      if (enterFrame !== null) window.cancelAnimationFrame(enterFrame);
+      popup.classList.remove("rv-diff--enter");
+      popup.classList.add("rv-diff--exit");
+      exitTimer = window.setTimeout(() => popup.remove(), reduced ? 0 : 300);
+      unblockToasts();
+      if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
+        try {
+          previousFocus.focus({ preventScroll: true });
+        } catch {
+        }
+      }
+      onDone();
+    };
+    const submit = () => finish(() => {
+      if (typeof entry.onSubmit === "function") {
+        entry.onSubmit({
+          understood: toggles.understood,
+          firstTry: toggles.firstTry,
+          ...needsSelfRating ? { selfRating } : {}
+        });
+      }
+    });
+    const skip = () => finish(entry.onSkip);
+    function onWindowKey(event) {
+      if (finished) return;
+      if (event.type === "keydown" && event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        skip();
+        return;
+      }
+      if (popup.contains(event.target)) {
+        if (event.type === "keydown" && event.key === "Tab") {
+          const items = focusables();
+          if (items.length === 0) return;
+          const first = items[0];
+          const last = items[items.length - 1];
+          const current = document.activeElement;
+          if (event.shiftKey && (current === first || current === card)) {
+            event.preventDefault();
+            last.focus({ preventScroll: true });
+          } else if (!event.shiftKey && current === last) {
+            event.preventDefault();
+            first.focus({ preventScroll: true });
+          }
+        }
+        return;
+      }
+      if (event.key === " " || event.key === "Spacebar" || event.key === "Enter" || event.key === "Tab") {
+        event.preventDefault();
+        event.stopPropagation();
+        const items = focusables();
+        (items[0] ?? card).focus({ preventScroll: true });
+      }
+    }
+    toggleButtons.forEach((button) => {
+      button.addEventListener("click", () => {
+        const key = button.dataset.key;
+        toggles[key] = !toggles[key];
+        button.classList.toggle("rv-diff__toggle--on", toggles[key]);
+        button.setAttribute("aria-pressed", String(toggles[key]));
+        updatePreview();
+      });
+    });
+    if (slider) {
+      slider.addEventListener("input", () => {
+        selfRating = Number(slider.value);
+        updateSliderVisuals();
+        updatePreview();
+      });
+    }
+    popup.querySelector(".rv-diff__submit").addEventListener("click", submit);
+    popup.querySelector(".rv-diff__skip").addEventListener("click", skip);
+    popup.querySelector(".rv-diff__close").addEventListener("click", skip);
+    window.addEventListener("keydown", onWindowKey, true);
+    window.addEventListener("keyup", onWindowKey, true);
+    window.addEventListener("keypress", onWindowKey, true);
+    updateSliderVisuals();
+    updatePreview();
+    blockToasts();
+    document.documentElement.appendChild(popup);
+    enterFrame = window.requestAnimationFrame(() => {
+      enterFrame = null;
+      popup.classList.add("rv-diff--enter");
+      (slider ?? toggleButtons[0] ?? card).focus({ preventScroll: true });
+    });
+    return {
+      questionKey: entry.questionKey,
+      destroy: () => {
+        if (!finished) {
+          finished = true;
+          window.removeEventListener("keydown", onWindowKey, true);
+          window.removeEventListener("keyup", onWindowKey, true);
+          window.removeEventListener("keypress", onWindowKey, true);
+          unblockToasts();
+        }
+        if (popTimer !== null) window.clearTimeout(popTimer);
+        if (enterFrame !== null) window.cancelAnimationFrame(enterFrame);
+        if (exitTimer !== null) window.clearTimeout(exitTimer);
+        popup.remove();
+      }
+    };
+  }
+
+  // src/content/ui/levelup.js
+  var OVERLAY_ID = "rv-levelup-overlay";
+  var activeOverlay = null;
   function getLevelUpTier(level) {
     if (level >= 50) return {
       name: "Legendary",
@@ -1404,11 +2365,8 @@
       autoDismiss: 6e3
     };
   }
-  function showLevelUpOverlay(level) {
-    if (document.getElementById("rv-levelup-overlay")) return;
-    attachGlassToastStyles();
-    const tier = getLevelUpTier(level);
-    const particles = Array.from({ length: tier.particleCount }, (_, i) => {
+  function buildParticles(tier) {
+    return Array.from({ length: tier.particleCount }, (_, i) => {
       const angle = i / tier.particleCount * 360 + Math.random() * 15;
       const rad = angle * Math.PI / 180;
       const [minD, maxD] = tier.particleDist;
@@ -1421,681 +2379,632 @@
       const delay = Math.floor(Math.random() * 300);
       return `<div class="rv-levelup-overlay__particle" style="left:calc(50% + ${tx / 2}px);--tx:${tx}px;--ty:${ty}px;--dur:${dur}ms;--delay:${delay}ms;background:${color};width:${size}px;height:${size}px;"></div>`;
     }).join("");
+  }
+  function showLevelUpOverlay(level, { from = null } = {}) {
+    const newLevel = Number(level) || 1;
+    if (activeOverlay || document.getElementById(OVERLAY_ID)) return;
+    attachStyles();
+    const reduced = prefersReducedMotion();
+    const tier = getLevelUpTier(newLevel);
+    const gained = Number.isFinite(Number(from)) ? Math.max(0, newLevel - Number(from)) : 0;
+    const label = gained > 1 ? `+${gained} levels` : "Level reached";
+    const particles = reduced ? "" : buildParticles(tier);
     const overlay = document.createElement("div");
-    overlay.id = "rv-levelup-overlay";
+    overlay.id = OVERLAY_ID;
     overlay.innerHTML = `
-    <div class="rv-levelup-overlay__card" style="
+    <div class="rv-levelup-overlay__card" role="dialog" aria-modal="true" aria-label="Level ${escapeHtml(newLevel)} reached" style="
       background: linear-gradient(135deg, rgba(255,255,255,0.22), rgba(255,255,255,0.04)), ${tier.cardBg};
       box-shadow: 0 32px 72px ${tier.glow}, 0 0 0 1px ${tier.border}, inset 0 1px 0 rgba(255,255,255,0.28);
       border-color: ${tier.border};
     ">
       <div class="rv-levelup-overlay__shine"></div>
       <div class="rv-levelup-overlay__particles">${particles}</div>
-      <p class="rv-levelup-overlay__eyebrow">${tier.emoji} ${tier.name} milestone</p>
-      <span class="rv-levelup-overlay__level-num" style="color:${tier.numColor};text-shadow:${tier.numShadow}">${level}</span>
-      <p class="rv-levelup-overlay__label">Level reached</p>
+      <p class="rv-levelup-overlay__eyebrow">${escapeHtml(tier.emoji)} ${escapeHtml(tier.name)} milestone</p>
+      <span class="rv-levelup-overlay__level-num" style="color:${tier.numColor};text-shadow:${tier.numShadow}">${escapeHtml(newLevel)}</span>
+      <p class="rv-levelup-overlay__label">${escapeHtml(label)}</p>
       <p class="rv-levelup-overlay__title">Keep pushing.</p>
       <button class="rv-levelup-overlay__dismiss" style="border-color:${tier.border};color:${tier.numColor}" type="button">Continue \u2192</button>
     </div>
   `;
-    document.body.appendChild(overlay);
-    const dismiss = () => {
-      overlay.style.transition = "opacity 280ms ease";
-      overlay.style.opacity = "0";
-      setTimeout(() => overlay.remove(), 300);
-    };
-    overlay.querySelector(".rv-levelup-overlay__dismiss").addEventListener("click", dismiss);
-    overlay.addEventListener("click", (e) => {
-      if (e.target === overlay) dismiss();
-    });
-    const onKey = (e) => {
-      if (e.key === "Escape") {
-        window.removeEventListener("keydown", onKey);
-        dismiss();
-      }
-    };
-    window.addEventListener("keydown", onKey);
-    setTimeout(dismiss, tier.autoDismiss);
-  }
-
-  // src/content/gamification/xp.js
-  function xpForLevel(level) {
-    return 100 + (level - 1) * 20;
-  }
-  function calcXP(difficulty, understood, firstTry, questionStreak = 0, dayStreak = 0) {
-    let base = Math.round(difficulty * 20);
-    if (firstTry) base = Math.round(base * 1.5);
-    if (!understood) base = Math.floor(base / 2);
-    base = Math.max(1, base);
-    const dayStreakMult = 1 + dayStreak * 0.1;
-    const questionStreakMult = 1 + questionStreak * 0.1;
-    const total = Math.round(base * dayStreakMult * questionStreakMult);
-    return { base, dayStreakMult, questionStreakMult, total, questionStreak, dayStreak };
-  }
-  function isMaxXP(difficulty, understood, firstTry) {
-    return difficulty === 5 && understood && firstTry;
-  }
-  async function awardXP(xp, state) {
-    const progression = state.progression ?? { level: 1, xp: 0, progressPercent: 0 };
-    let totalXP = (progression.xp ?? 0) + xp;
-    let level = progression.level ?? 1;
-    const previousLevel = level;
-    while (level < MAX_LEVEL) {
-      const needed = xpForLevel(level);
-      if (totalXP < needed) break;
-      totalXP -= needed;
-      level += 1;
-    }
-    if (level >= MAX_LEVEL) totalXP = Math.min(totalXP, xpForLevel(MAX_LEVEL) - 1);
-    state.progression = {
-      level,
-      xp: totalXP,
-      progressPercent: Math.round(totalXP / xpForLevel(level) * 100)
-    };
-    if (level > previousLevel) {
-      const levelsGained = level - previousLevel;
-      state.economy = state.economy ?? { braincells: 0 };
-      state.economy.braincells = Math.max(0, Number(state.economy.braincells) || 0) + levelsGained;
-      onLevelUp(previousLevel, level, state);
-    }
-  }
-  async function saveDifficultyRating(questionKey, { rating, understood, firstTry, xp }, state, saveStateFn) {
-    state.questionDifficulty = state.questionDifficulty ?? {};
-    state.questionDifficulty[questionKey] = { rating, understood, firstTry, xp, ratedAt: (/* @__PURE__ */ new Date()).toISOString() };
-    state.questionStreak = state.questionStreak ?? { current: 0 };
-    state.inventory = state.inventory ?? { questionStreakShields: 0 };
-    if (firstTry) {
-      state.questionStreak.current += 1;
-    } else if ((state.questionStreak.current ?? 0) > 0 && (state.inventory.questionStreakShields ?? 0) > 0) {
-      state.inventory.questionStreakShields -= 1;
-      state.questionStreak.protectedAt = (/* @__PURE__ */ new Date()).toISOString();
-    } else {
-      state.questionStreak.current = 0;
-      playExtensionSound("lost streak.mp3", 0.5);
-    }
-    await awardXP(xp, state);
-    return saveStateFn(state);
-  }
-
-  // src/content/ui/difficulty-popup.js
-  var difficultyPopupActive = false;
-  function isDifficultyPopupActive() {
-    return difficultyPopupActive;
-  }
-  function buildDifficultyPopup() {
-    const popup = document.createElement("div");
-    popup.id = "rv-difficulty-popup";
-    popup.innerHTML = `
-    <div class="rv-diff__card">
-      <div class="rv-diff__shine"></div>
-      <div class="rv-diff__header">
-        <div>
-          <p class="rv-diff__eyebrow">Question complete</p>
-          <h2>How difficult was it?</h2>
-        </div>
-        <button type="button" class="rv-diff__close" aria-label="Skip">\xD7</button>
-      </div>
-      <p class="rv-diff__lede">Rate difficulty to track weak spots and earn XP.</p>
-      <div class="rv-diff__val-display">
-        <span class="rv-diff__val">2.5</span>
-        <span class="rv-diff__val-label">/ 5</span>
-      </div>
-      <div class="rv-diff__slider-row">
-        <input class="rv-diff__slider" type="range" min="0" max="5" step="0.5" value="2.5" />
-      </div>
-      <div class="rv-diff__toggles">
-        <button type="button" class="rv-diff__toggle" data-key="understood" data-on="false">
-          <span class="rv-diff__toggle-dot"></span>
-          <span class="rv-diff__toggle-label">I understood how to solve it</span>
-        </button>
-        <button type="button" class="rv-diff__toggle" data-key="firsttry" data-on="false">
-          <span class="rv-diff__toggle-dot"></span>
-          <span class="rv-diff__toggle-label">First attempt</span>
-        </button>
-      </div>
-      <div class="rv-diff__xp-preview">
-        <div class="rv-diff__xp-row">
-          <span class="rv-diff__xp-label">+</span><span class="rv-diff__xp-val">25</span><span class="rv-diff__xp-label"> XP</span>
-        </div>
-        <div class="rv-diff__xp-formula"></div>
-      </div>
-      <div class="rv-diff__actions">
-        <button type="button" class="rv-diff__skip">Skip</button>
-        <button type="button" class="rv-diff__submit">Save &amp; earn XP</button>
-      </div>
-    </div>
-  `;
-    return popup;
-  }
-  function mountDifficultyPopup(popup, { onSubmit, onSkip, questionStreak = 0, dayStreak = 0, onAfterDismiss = null }) {
-    attachGlassToastStyles();
-    difficultyPopupActive = true;
-    const slider = popup.querySelector(".rv-diff__slider");
-    const valDisplay = popup.querySelector(".rv-diff__val");
-    const xpDisplay = popup.querySelector(".rv-diff__xp-val");
-    const submitBtn = popup.querySelector(".rv-diff__submit");
-    const skipBtn = popup.querySelector(".rv-diff__skip");
-    const closeBtn = popup.querySelector(".rv-diff__close");
-    const toggleBtns = [...popup.querySelectorAll(".rv-diff__toggle")];
+    const previousFocus = document.activeElement;
+    const button = overlay.querySelector(".rv-levelup-overlay__dismiss");
     let dismissed = false;
-    const getToggleState = (key) => {
-      const btn = popup.querySelector(`.rv-diff__toggle[data-key="${key}"]`);
-      return btn?.dataset.on === "true";
-    };
-    const shakeEl = popup.querySelector(".rv-diff__card");
-    const difficultyColor = (d) => {
-      const t = d / 5;
-      if (t <= 0.5) {
-        const u = t * 2;
-        const r = Math.round(74 + (249 - 74) * u);
-        const g = Math.round(222 + (115 - 222) * u);
-        const b = Math.round(128 + (22 - 128) * u);
-        return `rgb(${r},${g},${b})`;
-      } else {
-        const u = (t - 0.5) * 2;
-        const r = Math.round(249 + (153 - 249) * u);
-        const g = Math.round(115 + (27 - 115) * u);
-        const b = Math.round(22 + (27 - 22) * u);
-        return `rgb(${r},${g},${b})`;
-      }
-    };
-    const updateXPPreview = () => {
-      const difficulty = Number(slider.value);
-      const understood = getToggleState("understood");
-      const firstTry = getToggleState("firsttry");
-      const { base, dayStreakMult, questionStreakMult, total } = calcXP(difficulty, understood, firstTry, questionStreak, dayStreak);
-      const max = isMaxXP(difficulty, understood, firstTry);
-      xpDisplay.textContent = total;
-      const fontSize = 18 + Math.min(total, 150) / 150 * 22;
-      xpDisplay.style.fontSize = `${fontSize.toFixed(1)}px`;
-      const formulaEl = popup.querySelector(".rv-diff__xp-formula");
-      if (formulaEl) {
-        formulaEl.textContent = `${base} x ${dayStreakMult.toFixed(1)} (days) x ${questionStreakMult.toFixed(1)} (questions) = ${total} XP`;
-      }
-      xpDisplay.classList.remove("rv-diff__xp-pop");
-      void xpDisplay.offsetWidth;
-      xpDisplay.classList.add("rv-diff__xp-pop");
-      const fillColor = difficultyColor(difficulty);
-      valDisplay.style.color = fillColor;
-      slider.style.setProperty("--rv-diff-fill", fillColor);
-      slider.style.setProperty("--rv-diff-pct", `${difficulty / 5 * 100}%`);
-      if (max) {
-        shakeEl.classList.remove("rv-diff__shaking");
-        void shakeEl.offsetWidth;
-        shakeEl.classList.add("rv-diff__shaking");
-      } else {
-        shakeEl.classList.remove("rv-diff__shaking");
-      }
-    };
-    toggleBtns.forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const next = btn.dataset.on !== "true";
-        btn.dataset.on = String(next);
-        btn.classList.toggle("rv-diff__toggle--on", next);
-        updateXPPreview();
-      });
-    });
-    const dismiss = (callback) => {
+    let autoTimer = null;
+    let removeTimer = null;
+    const dismiss = () => {
       if (dismissed) return;
       dismissed = true;
-      popup.classList.remove("rv-diff--enter");
-      popup.classList.add("rv-diff--exit");
-      window.removeEventListener("keydown", onKeyDown);
-      window.setTimeout(() => {
-        popup.remove();
-        difficultyPopupActive = false;
-        if (typeof onAfterDismiss === "function") onAfterDismiss();
-        if (typeof callback === "function") callback();
-      }, 300);
+      if (autoTimer !== null) window.clearTimeout(autoTimer);
+      if (removeTimer !== null) window.clearTimeout(removeTimer);
+      window.removeEventListener("keydown", onKeyDown, true);
+      overlay.style.transition = reduced ? "none" : "opacity 280ms ease";
+      overlay.style.opacity = "0";
+      removeTimer = window.setTimeout(() => overlay.remove(), reduced ? 0 : 300);
+      activeOverlay = null;
+      unblockToasts();
+      if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
+        try {
+          previousFocus.focus({ preventScroll: true });
+        } catch {
+        }
+      }
     };
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") dismiss(onSkip);
-    };
-    slider.addEventListener("input", () => {
-      valDisplay.textContent = slider.value;
-      updateXPPreview();
+    function onKeyDown(event) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+        return;
+      }
+      if (event.key === "Tab") {
+        event.preventDefault();
+        button?.focus({ preventScroll: true });
+      }
+    }
+    overlay.addEventListener("click", (event) => {
+      if (event.target === overlay) dismiss();
     });
-    submitBtn.addEventListener("click", () => {
-      const rating = Number(slider.value);
-      const understood = getToggleState("understood");
-      const firstTry = getToggleState("firsttry");
-      const { total: xp } = calcXP(rating, understood, firstTry, questionStreak, dayStreak);
-      dismiss(() => onSubmit({ rating, understood, firstTry, xp }));
-    });
-    skipBtn.addEventListener("click", () => dismiss(onSkip));
-    closeBtn.addEventListener("click", () => dismiss(onSkip));
-    window.addEventListener("keydown", onKeyDown);
-    updateXPPreview();
-    document.documentElement.appendChild(popup);
-    requestAnimationFrame(() => popup.classList.add("rv-diff--enter"));
+    button?.addEventListener("click", dismiss);
+    window.addEventListener("keydown", onKeyDown, true);
+    blockToasts();
+    (document.body ?? document.documentElement).appendChild(overlay);
+    button?.focus({ preventScroll: true });
+    autoTimer = window.setTimeout(dismiss, tier.autoDismiss);
+    activeOverlay = { destroy: dismiss };
   }
-  function showDifficultyPopup(questionKey, state, { saveDifficultyRating: saveDifficultyRating2, onAfterDismiss = null }) {
-    if (difficultyPopupActive) return;
-    const popup = buildDifficultyPopup();
-    mountDifficultyPopup(popup, {
-      onSubmit: async (payload) => {
-        await saveDifficultyRating2(questionKey, payload, state);
-      },
-      onSkip: () => {
-      },
-      questionStreak: state.questionStreak?.current ?? 0,
-      dayStreak: state.streak?.currentStreak ?? 0,
-      onAfterDismiss
-    });
+  function clearLevelUpOverlay() {
+    if (activeOverlay) activeOverlay.destroy();
+    document.getElementById(OVERLAY_ID)?.remove();
   }
 
-  // src/content/ui/toast.js
-  function buildGlassToast({ id, eyebrow, title, lede, metrics, accent = "teal" }) {
-    if (document.getElementById(id)) return null;
-    const panel = document.createElement("div");
-    panel.id = id;
-    panel.className = `rv-glass-toast rv-glass-toast--${accent}`;
-    const metricsHtml = metrics.map(
-      (metric) => `
-        <div class="rv-glass-toast__metric">
-          <span>${metric.label}</span>
-          <strong>${metric.value}</strong>
+  // src/content/ui/welcome/helpers.js
+  function timeSince(iso) {
+    if (!iso) return "First visit!";
+    const then = new Date(iso).getTime();
+    if (!Number.isFinite(then)) return "First visit!";
+    const diff = Date.now() - then;
+    if (diff < 0) return "Just now";
+    const mins = Math.floor(diff / 6e4);
+    if (mins < 2) return "Just now";
+    if (mins < 60) return `${mins}m ago`;
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) {
+      const rem = mins % 60;
+      return rem > 0 ? `${hrs}h ${rem}m ago` : `${hrs}h ago`;
+    }
+    const days = Math.floor(hrs / 24);
+    return days === 1 ? "Yesterday" : `${days}d ago`;
+  }
+  function formatTimeWc(seconds) {
+    const total = Math.max(0, Math.floor(Number(seconds) || 0));
+    if (!total) return "0m";
+    const h = Math.floor(total / 3600);
+    const m = Math.floor(total % 3600 / 60);
+    if (h > 0 && m > 0) return `${h}h ${m}m`;
+    if (h > 0) return `${h}h`;
+    return `${m}m`;
+  }
+  function getTopSubject(state) {
+    const pageTime = state?.pageTime ?? {};
+    let topPath = null;
+    let topMs = 0;
+    for (const [path, ms] of Object.entries(pageTime)) {
+      const value = Number(ms) || 0;
+      if (value > topMs) {
+        topMs = value;
+        topPath = path;
+      }
+    }
+    if (!topPath || topMs < 1e4) return null;
+    const parts = topPath.split("/").filter(Boolean);
+    const raw = parts[parts.length - 1] ?? parts[parts.length - 2] ?? topPath;
+    const label = raw.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    return { label, time: topMs };
+  }
+  function orbitRadius(cardRect, bubbleRadius = 60, gutter = 10) {
+    const diameter = Math.min(cardRect.width, cardRect.height);
+    return Math.max(0, diameter / 2 - bubbleRadius - gutter);
+  }
+  var WC_DEER = `                      ____
+                 ____ \\__ \\
+                 \\__ \\__/ / __
+                 __/ ____ \\ \\ \\    ____
+                / __ \\__ \\ \\/ / __ \\__ \\
+           ____ \\ \\ \\__/ / __ \\/ / __/ / __
+      ____ \\__ \\ \\/ ____ \\/ / __/ / __ \\ \\ \\
+      \\__ \\__/ / __ \\__ \\__/ / __ \\ \\ \\ \\/
+      __/ ____ \\ \\ \\__/ ____ \\ \\ \\ \\/ / __
+     / __ \\__ \\ \\/ ____ \\__ \\ \\/ / __ \\/ /
+     \\ \\ \\__/ / __ \\__ \\__/ / __ \\ \\ \\__/
+      \\/ ____ \\/ / __/ ____ \\ \\ \\ \\/ ____
+         \\__ \\__/ / __ \\__ \\ \\/ / __ \\__ \\
+         __/ ____ \\ \\ \\__/ / __ \\/ / __/ / __
+        / __ \\__ \\ \\/ ____ \\/ / __/ / __ \\/ /
+        \\/ / __/ / __ \\__ \\__/ / __ \\/ / __/
+        __/ / __ \\ \\ \\__/ ____ \\ \\ \\__/ / __
+       / __ \\ \\ \\ \\/ ____ \\__ \\ \\/ ____ \\/ /
+       \\ \\ \\ \\/ / __ \\__ \\__/ / __ \\__ \\__/
+        \\/ / __ \\/ / __/ ____ \\ \\ \\__/
+           \\ \\ \\__/ / __ \\__ \\ \\/
+            \\/      \\ \\ \\__/ / __
+                     \\/ ____ \\/ /
+                        \\__ \\__/
+                        __/`;
+
+  // src/content/ui/welcome/index.js
+  var WELCOME_ID = "rv-welcome";
+  var RANK_TIERS = /* @__PURE__ */ new Set(["bronze", "silver", "gold", "platinum", "diamond", "grandmaster"]);
+  var activeWelcome = null;
+  function clearWelcome() {
+    if (activeWelcome) activeWelcome.dismiss();
+    document.getElementById(WELCOME_ID)?.remove();
+  }
+  function buildBubbles(state, previousSeenAt, rank) {
+    const level = Number(state.progression?.level) || 1;
+    const streak = Number(state.streak?.currentStreak) || 0;
+    const longestStreak = Number(state.streak?.longestStreak) || 0;
+    const achievements = (state.achievements ?? []).length;
+    const focusMilestones = Number(state.focusMilestones) || 0;
+    const topSubject = getTopSubject(state);
+    return [
+      { label: "Time", value: formatTimeWc(state.timeSpentSeconds ?? 0), sub: "total", deg: 330 },
+      { label: "Level", value: String(level), sub: rank.name, deg: 30 },
+      {
+        label: "Badges",
+        value: String(achievements),
+        sub: focusMilestones > 0 ? `${focusMilestones} focus blocks` : "unlocked",
+        deg: 90
+      },
+      {
+        label: "Streak",
+        value: streak > 0 ? `${streak} day${streak === 1 ? "" : "s"}` : "0 days",
+        sub: streak > 0 ? `Best: ${longestStreak}d` : "Complete a question",
+        deg: 150
+      },
+      {
+        label: "Subject",
+        value: topSubject ? topSubject.label : "None yet",
+        sub: topSubject ? formatTimeWc(Math.floor(topSubject.time / 1e3)) : "Study to unlock",
+        deg: 210
+      },
+      { label: "Seen", value: timeSince(previousSeenAt), sub: "last session", deg: 270 }
+    ];
+  }
+  function showWelcome(state, { previousSeenAt = null, onDisableSession = null } = {}) {
+    const existing = document.getElementById(WELCOME_ID);
+    if (existing || activeWelcome) return activeWelcome ? activeWelcome.dismiss : () => {
+    };
+    attachStyles();
+    const safeState = state ?? {};
+    const level = Number(safeState.progression?.level) || 1;
+    const rank = rankForLevel(level);
+    const override = safeState.profile?.titleOverride;
+    const heroTitle = override ? String(override) : rank.name;
+    const tier = RANK_TIERS.has(rank.id) ? rank.id : "bronze";
+    const name = safeState.profile?.name;
+    const heroName = name ? `${name},` : "Welcome,";
+    const bubbles = buildBubbles(safeState, previousSeenAt, rank);
+    const bubbleHtml = bubbles.map(
+      ({ label, value, sub, deg }) => `
+        <div class="rv-wc__bubble" data-deg="${deg}">
+          <span class="rv-wc__bubble-label">${escapeHtml(label)}</span>
+          <strong class="rv-wc__bubble-value">${escapeHtml(value)}</strong>
+          <em class="rv-wc__bubble-sub">${escapeHtml(sub)}</em>
         </div>`
     ).join("");
-    panel.innerHTML = `
-    <div class="rv-glass-toast__card" role="status" aria-live="polite" aria-label="${title}">
-      <div class="rv-glass-toast__shine"></div>
-      <div class="rv-glass-toast__header">
-        <div>
-          <p class="rv-glass-toast__eyebrow">${eyebrow}</p>
-          <h2>${title}</h2>
+    const screen = document.createElement("div");
+    screen.id = WELCOME_ID;
+    screen.innerHTML = `
+    <div class="rv-wc__card" role="dialog" aria-modal="true" aria-label="Revision Village Gamifier welcome" tabindex="-1">
+      <div class="rv-wc__blob rv-wc__blob--a"></div>
+      <div class="rv-wc__blob rv-wc__blob--b"></div>
+      <div class="rv-wc__shine"></div>
+      <div class="rv-wc__orbital">
+        <pre class="rv-wc__ascii" aria-hidden="true">${escapeHtml(WC_DEER)}</pre>
+        <div class="rv-wc__center-top">
+          <div class="rv-wc__clock"><span class="rv-wc__hhmm">00</span><span class="rv-wc__colon">:</span><span class="rv-wc__hhmm">00</span></div>
+          <div class="rv-wc__hero">
+            <span class="rv-wc__hero-name">${escapeHtml(heroName)}</span>
+            <span class="rv-wc__hero-title rv-wc__hero-title--${escapeHtml(tier)}">${escapeHtml(heroTitle)}</span>
+          </div>
         </div>
-        <button type="button" aria-label="Dismiss" class="rv-glass-toast__close">\xD7</button>
+        <div class="rv-wc__bubbles">${bubbleHtml}</div>
       </div>
-      <p class="rv-glass-toast__lede">${lede}</p>
-      <div class="rv-glass-toast__grid">${metricsHtml}</div>
+      <div class="rv-wc__actions">
+        <button class="rv-wc__dismiss" type="button">Let's go \u2192</button>
+        <button class="rv-wc__disable" type="button">Disable for this session</button>
+      </div>
     </div>
   `;
-    return panel;
-  }
-  function mountGlassToast(panel, { autoDismissMs = 3800, onDismiss = null } = {}) {
-    attachGlassToastStyles();
-    panel.classList.add("rv-glass-toast--enter");
-    const closeButton = panel.querySelector(".rv-glass-toast__close");
-    const card = panel.querySelector(".rv-glass-toast__card");
-    let removalTimer = null;
-    let autoDismissTimer = null;
+    const card = screen.querySelector(".rv-wc__card");
+    const bubbleNodes = [...screen.querySelectorAll(".rv-wc__bubble")];
+    const clockParts = screen.querySelectorAll(".rv-wc__hhmm");
+    const dismissButton = screen.querySelector(".rv-wc__dismiss");
+    const previousFocus = document.activeElement;
     let dismissed = false;
-    const cleanup = () => {
-      if (autoDismissTimer) window.clearTimeout(autoDismissTimer);
-      if (removalTimer) window.clearTimeout(removalTimer);
-      window.removeEventListener("keydown", onKeyDown);
+    let clockInterval = null;
+    let removeTimer = null;
+    let layoutFrame = null;
+    const updateClock = () => {
+      const now = /* @__PURE__ */ new Date();
+      if (clockParts[0]) clockParts[0].textContent = String(now.getHours()).padStart(2, "0");
+      if (clockParts[1]) clockParts[1].textContent = String(now.getMinutes()).padStart(2, "0");
     };
-    const removePanel = () => {
-      if (dismissed) return;
-      dismissed = true;
-      cleanup();
-      panel.remove();
-      if (typeof onDismiss === "function") onDismiss();
+    const layoutBubbles = () => {
+      layoutFrame = null;
+      const rect = card.getBoundingClientRect();
+      const radius = orbitRadius(rect);
+      bubbleNodes.forEach((node) => {
+        const deg = Number(node.dataset.deg) || 0;
+        const rad = (deg - 90) * Math.PI / 180;
+        const x = Math.round(radius * Math.cos(rad));
+        const y = Math.round(radius * Math.sin(rad));
+        node.style.transform = `translate(${x}px, ${y}px)`;
+      });
+    };
+    const scheduleLayout = () => {
+      if (layoutFrame !== null) return;
+      layoutFrame = window.requestAnimationFrame(layoutBubbles);
     };
     const dismiss = () => {
-      if (dismissed || panel.classList.contains("rv-glass-toast--exit")) return;
-      panel.classList.remove("rv-glass-toast--enter");
-      panel.classList.add("rv-glass-toast--exit");
-      if (autoDismissTimer) window.clearTimeout(autoDismissTimer);
-      removalTimer = window.setTimeout(removePanel, 340);
-    };
-    const onKeyDown = (event) => {
-      if (event.key === "Escape") dismiss();
-    };
-    if (closeButton) closeButton.addEventListener("click", dismiss);
-    window.addEventListener("keydown", onKeyDown);
-    autoDismissTimer = window.setTimeout(dismiss, autoDismissMs);
-    panel.addEventListener("animationend", (event) => {
-      if (event.animationName === "rv-glass-toast-exit") {
-        removePanel();
+      if (dismissed) return;
+      dismissed = true;
+      activeWelcome = null;
+      if (clockInterval !== null) window.clearInterval(clockInterval);
+      if (layoutFrame !== null) window.cancelAnimationFrame(layoutFrame);
+      if (removeTimer !== null) window.clearTimeout(removeTimer);
+      clockInterval = null;
+      layoutFrame = null;
+      window.removeEventListener("keydown", onKeyDown, true);
+      window.removeEventListener("resize", scheduleLayout);
+      screen.classList.remove("rv-wc--enter");
+      screen.classList.add("rv-wc--exit");
+      removeTimer = window.setTimeout(() => screen.remove(), 420);
+      if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
+        try {
+          previousFocus.focus({ preventScroll: true });
+        } catch {
+        }
       }
+    };
+    function onKeyDown(event) {
+      if (dismissed) return;
+      if (event.key === "Escape") {
+        event.preventDefault();
+        dismiss();
+        return;
+      }
+      if (event.key === "Tab" && !screen.contains(event.target)) {
+        event.preventDefault();
+        dismissButton?.focus({ preventScroll: true });
+      }
+    }
+    dismissButton?.addEventListener("click", dismiss);
+    screen.querySelector(".rv-wc__disable")?.addEventListener("click", () => {
+      dismiss();
+      if (typeof onDisableSession === "function") onDisableSession();
     });
-    document.documentElement.appendChild(panel);
-    return { dismiss, card };
+    screen.addEventListener("click", (event) => {
+      if (event.target === screen) dismiss();
+    });
+    window.addEventListener("keydown", onKeyDown, true);
+    window.addEventListener("resize", scheduleLayout);
+    updateClock();
+    clockInterval = window.setInterval(updateClock, 3e4);
+    document.documentElement.appendChild(screen);
+    layoutBubbles();
+    window.requestAnimationFrame(() => {
+      window.requestAnimationFrame(() => {
+        if (!dismissed) screen.classList.add("rv-wc--enter");
+      });
+    });
+    dismissButton?.focus({ preventScroll: true });
+    activeWelcome = { dismiss };
+    return dismiss;
   }
 
-  // src/content/gamification/achievements.js
-  var achievementToastQueue = [];
-  var achievementToastActive = false;
-  function getMilestoneCount(state) {
-    return Math.floor((state.timeSpentSeconds ?? 0) / ACHIEVEMENT_INTERVAL_SECONDS);
+  // src/content/utils/audio.js
+  function playExtensionSound(fileName, volume = 0.55) {
+    try {
+      if (typeof chrome === "undefined" || typeof chrome.runtime?.getURL !== "function") return;
+      const url = chrome.runtime.getURL(fileName);
+      if (!url) return;
+      const audio = new Audio(url);
+      audio.volume = volume;
+      const played = audio.play();
+      if (played && typeof played.catch === "function") {
+        played.catch(() => {
+        });
+      }
+    } catch {
+    }
   }
-  function renderAchievementPanel(milestoneSeconds) {
-    achievementToastQueue.push(milestoneSeconds);
-    pumpAchievementToastQueue();
+
+  // src/content/ui/index.js
+  function attachStyles2() {
+    attachStyles();
   }
-  function pumpAchievementToastQueue() {
-    if (achievementToastActive || isDifficultyPopupActive() || achievementToastQueue.length === 0) return;
-    const milestoneSeconds = achievementToastQueue.shift();
-    const milestoneMinutes = milestoneSeconds / 60;
-    const panel = buildGlassToast({
-      id: `rv-achievement-panel-${milestoneSeconds}`,
+  function renderBadge2() {
+    renderBadge();
+  }
+  function removeBadge2() {
+    removeBadge();
+  }
+  function showWelcome2(state, options = {}) {
+    return showWelcome(state, options);
+  }
+  function queueRatingPopup2(entry) {
+    queueRatingPopup(entry);
+  }
+  function achievementToast(achievement) {
+    queueToast({
       eyebrow: "Achievement unlocked",
-      title: "Focus milestone unlocked",
-      lede: `You just spent ${milestoneMinutes} minutes on Revision Village. Keep the streak going.`,
+      title: achievement.title || "Achievement unlocked",
+      lede: achievement.description || "",
+      accent: "violet",
+      autoDismissMs: 4600
+    });
+  }
+  function focusMilestoneToast(effects, state) {
+    const minutes = Number(effects.focusMilestone?.minutes);
+    if (!Number.isFinite(minutes) || minutes <= 0) return;
+    const blocks = Number(state?.focusMilestones) || 0;
+    const metrics = [{ label: "Focus", value: `${minutes}m` }];
+    if (blocks > 0) metrics.push({ label: "Blocks", value: String(blocks) });
+    queueToast({
+      eyebrow: "Focus milestone",
+      title: `${minutes} minutes of focus`,
+      lede: "Another block of real study time on Revision Village. Keep going.",
+      metrics,
+      accent: "amber",
+      autoDismissMs: 4200
+    });
+  }
+  function shieldToast(state) {
+    const left = Number(state?.inventory?.questionStreakShields) || 0;
+    queueToast({
+      eyebrow: "Streak shield",
+      title: "Question streak protected",
+      lede: "A shield absorbed that miss \u2014 your question streak is still alive.",
       metrics: [
-        { label: "Focus", value: `${milestoneMinutes}m` },
-        { label: "Reward", value: "+1" },
-        { label: "Tier", value: "Bronze" }
+        { label: "Streak", value: String(Number(state?.questionStreak?.current) || 0) },
+        { label: "Shields left", value: String(left) }
       ],
-      accent: "amber"
+      accent: "teal",
+      autoDismissMs: 4200
     });
-    if (!panel) return;
-    achievementToastActive = true;
-    mountGlassToast(panel, {
-      autoDismissMs: 4200,
-      onDismiss: () => {
-        achievementToastActive = false;
-        pumpAchievementToastQueue();
+  }
+  function streakLostToast(state) {
+    queueToast({
+      eyebrow: "Question streak",
+      title: "Streak reset",
+      lede: "That one broke the run. Next first-try answer starts a new streak.",
+      metrics: [{ label: "Best", value: String(Number(state?.questionStreak?.best) || 0) }],
+      accent: "amber",
+      autoDismissMs: 4200
+    });
+  }
+  function levelUpToast(to) {
+    queueToast({
+      eyebrow: "Level up",
+      title: `Level ${to} reached`,
+      lede: "Your XP curve just ticked over. Braincells credited.",
+      accent: "violet",
+      autoDismissMs: 4200
+    });
+  }
+  function presentEffects(effects, state) {
+    if (!effects) return;
+    if (effects.awaitRating) {
+      setTimeout(() => renderEffects(effects, state), 0);
+      return;
+    }
+    renderEffects(effects, state);
+  }
+  function renderEffects(effects, state) {
+    try {
+      const achievements = Array.isArray(effects.achievements) ? effects.achievements : [];
+      for (const achievement of achievements) {
+        if (achievement) achievementToast(achievement);
       }
-    });
-  }
-
-  // src/content/tracking/streak.js
-  function updateStreak(state) {
-    const today = (/* @__PURE__ */ new Date()).toDateString();
-    const lastDate = state.streak?.lastStreakDate;
-    if (lastDate === today) return;
-    const yesterday = new Date(Date.now() - 864e5).toDateString();
-    const current = lastDate === yesterday ? (state.streak?.currentStreak ?? 0) + 1 : 1;
-    const longest = Math.max(current, state.streak?.longestStreak ?? 0);
-    state.streak = { currentStreak: current, lastStreakDate: today, longestStreak: longest };
-  }
-
-  // src/content/tracking/questions.js
-  var pendingDifficultyTimer = null;
-  function getQuestionCompletionSnapshot() {
-    const buttons = [...document.querySelectorAll(QUESTION_TOGGLE_SELECTOR)];
-    const questions = /* @__PURE__ */ new Map();
-    for (const button of buttons) {
-      const analyticsSource = button.closest(QUESTION_TOGGLE_SELECTOR) || button;
-      const analytics = parseAnalyticsAttrs(analyticsSource.getAttribute("data-analytics-attrs"));
-      const questionKey = analytics.questionId || analytics.questionRef;
-      if (!questionKey) continue;
-      const existing = questions.get(questionKey) || {
-        questionId: analytics.questionId || null,
-        questionRef: analytics.questionRef || null,
-        completed: false
-      };
-      const completionHost = button.closest("button, [role='button'], .MuiStack-root") || button;
-      const isComplete = Boolean(completionHost.querySelector('[data-testid="CheckCircleIcon"]'));
-      if (isComplete) existing.completed = true;
-      questions.set(questionKey, existing);
+    } catch {
     }
-    const total = questions.size;
-    const completed = [...questions.values()].filter((question) => question.completed).length;
-    return { total, completed };
-  }
-  function getDetailedQuestionSnapshot() {
-    const buttons = [...document.querySelectorAll(QUESTION_TOGGLE_SELECTOR)];
-    const result = /* @__PURE__ */ new Map();
-    buttons.forEach((button, index) => {
-      const analytics = parseAnalyticsAttrs(button.getAttribute("data-analytics-attrs"));
-      const questionKey = analytics.questionId || analytics.questionRef || `${getLeafPath()}:${index}`;
-      const completionHost = button.closest("button, [role='button'], .MuiStack-root") || button;
-      const completed = Boolean(completionHost.querySelector('[data-testid="CheckCircleIcon"]'));
-      result.set(questionKey, { completed, index });
-    });
-    return result;
-  }
-  async function syncQuestionProgress(state) {
-    const currentPath = getLeafPath();
-    state.currentPagePath = currentPath;
-    state.pageQuestionProgress = state.pageQuestionProgress ?? {};
-    if (!currentPath) return saveState(state);
-    const snapshot = getQuestionCompletionSnapshot();
-    if (snapshot.total === 0) {
-      state.currentQuestionPagePath = null;
-      return saveState(state);
+    try {
+      if (effects.focusMilestone) focusMilestoneToast(effects, state);
+    } catch {
     }
-    const prevCompleted = state.pageQuestionProgress[currentPath]?.completed ?? 0;
-    state.pageQuestionProgress[currentPath] = {
-      completed: snapshot.completed,
-      total: snapshot.total,
-      updatedAt: (/* @__PURE__ */ new Date()).toISOString()
-    };
-    state.currentQuestionPagePath = currentPath;
-    if (snapshot.completed > 0 && prevCompleted === 0) {
-      updateStreak(state);
+    try {
+      if (effects.shieldUsed) shieldToast(state);
+    } catch {
     }
-    return saveState(state);
-  }
-  function attachToggleClickListeners(state, getStopped, showDifficultyPopup2) {
-    const onClick = (event) => {
-      if (getStopped()) return;
-      const target = event.target instanceof Element ? event.target.closest(QUESTION_TOGGLE_SELECTOR) : null;
-      if (!target) return;
-      const buttons = [...document.querySelectorAll(QUESTION_TOGGLE_SELECTOR)];
-      const buttonIndex = buttons.indexOf(target);
-      const analytics = parseAnalyticsAttrs(target.getAttribute("data-analytics-attrs"));
-      const questionKey = analytics.questionId || analytics.questionRef || `${getLeafPath()}:${buttonIndex}`;
-      const beforeMap = getDetailedQuestionSnapshot();
-      if (pendingDifficultyTimer) window.clearTimeout(pendingDifficultyTimer);
-      pendingDifficultyTimer = window.setTimeout(() => {
-        const afterMap = getDetailedQuestionSnapshot();
-        const before = beforeMap.get(questionKey);
-        const after = afterMap.get(questionKey);
-        if (before && after && !before.completed && after.completed) {
-          showDifficultyPopup2(questionKey, state);
-        }
-      }, 220);
-    };
-    document.documentElement.addEventListener("click", onClick, true);
-    return () => {
-      if (pendingDifficultyTimer) window.clearTimeout(pendingDifficultyTimer);
-      document.documentElement.removeEventListener("click", onClick, true);
-    };
-  }
-
-  // src/content/tracking/time.js
-  async function updateTimeSpent(state, elapsedMs, { force = false } = {}) {
-    if (elapsedMs <= 0) return;
-    const previousMilestoneCount = getMilestoneCount(state);
-    state.timeSpentMs = (state.timeSpentMs ?? state.timeSpentSeconds * 1e3 ?? 0) + elapsedMs;
-    state.timeSpentSeconds = Math.floor(state.timeSpentMs / 1e3);
-    const leafPath = getLeafPath();
-    if (leafPath) {
-      state.pageTime = state.pageTime ?? {};
-      state.pageTime[leafPath] = (state.pageTime[leafPath] ?? 0) + elapsedMs;
+    try {
+      if (effects.questionStreakLost) {
+        playExtensionSound("lost-streak.mp3", 0.5);
+        streakLostToast(state);
+      }
+    } catch {
     }
-    const currentMilestoneCount = getMilestoneCount(state);
-    if (currentMilestoneCount > previousMilestoneCount) {
-      const unlocked = state.achievements ?? [];
-      for (let milestoneIndex = previousMilestoneCount + 1; milestoneIndex <= currentMilestoneCount; milestoneIndex += 1) {
-        const milestoneSeconds = milestoneIndex * ACHIEVEMENT_INTERVAL_SECONDS;
-        const achievementId = `focus-${milestoneSeconds}`;
-        if (!unlocked.some((achievement) => achievement.id === achievementId)) {
-          unlocked.push({
-            id: achievementId,
-            type: "focus-milestone",
-            title: `${milestoneSeconds / 60}-minute focus`,
-            unlockedAt: (/* @__PURE__ */ new Date()).toISOString()
-          });
-          renderAchievementPanel(milestoneSeconds);
+    try {
+      const levelUp = effects.levelUp;
+      if (levelUp) {
+        pulseBadge();
+        playExtensionSound("levelup.mp3", 0.55);
+        if (levelUp.overlay) {
+          showLevelUpOverlay(levelUp.to, { from: levelUp.from });
+        } else {
+          levelUpToast(levelUp.to);
         }
       }
-      state.achievements = unlocked;
+    } catch {
     }
-    if (force || elapsedMs >= 1e3 || state.timeSpentSeconds > 0) {
-      const saved = await saveState(state);
-      if (!saved) return false;
-    }
-    return true;
+  }
+  function teardownUI() {
+    clearRatingPopups();
+    clearLevelUpOverlay();
+    clearToasts();
+    clearWelcome();
+    removeBadge();
+    removeStyles();
   }
 
   // src/content/index.js
+  var starting = false;
+  var instance = null;
   var welcomeShown = false;
-  var isRunning = false;
-  async function initialize() {
-    if (!isRevisionVillagePage()) return;
-    const disabledCheck = await new Promise((resolve) => {
-      chrome.storage.local.get("rv_gamifier_disabled", (r) => resolve(r.rv_gamifier_disabled === true));
-    });
-    if (disabledCheck) return;
-    if (isRunning) return;
-    isRunning = true;
-    const state = await loadState();
-    state.visitedPages += 1;
-    state.lastSeenAt = (/* @__PURE__ */ new Date()).toISOString();
-    state.currentPagePath = getLeafPath();
-    await saveState(state);
-    renderBadge();
-    let dismissWelcomeScreen = null;
-    if (!welcomeShown) {
-      welcomeShown = true;
-      const screen = buildWelcomeScreen(state);
-      if (screen) {
-        dismissWelcomeScreen = mountWelcomeScreen(screen, {
-          onDisable: () => stopTrackingOnContextLoss()
-        });
+  function isSessionDisabled() {
+    try {
+      return window.sessionStorage.getItem(SESSION_DISABLED_KEY) === "1";
+    } catch (error) {
+      return false;
+    }
+  }
+  function markSessionDisabled() {
+    try {
+      window.sessionStorage.setItem(SESSION_DISABLED_KEY, "1");
+    } catch (error) {
+      console.warn("RV Gamifier: session disable could not be stored", error);
+    }
+  }
+  function newSessionId() {
+    if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+      return crypto.randomUUID();
+    }
+    return `rv-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  }
+  async function send(event) {
+    const response = await dispatch(event);
+    if (response?.ok && response.effects) {
+      try {
+        presentEffects(response.effects, response.state);
+      } catch (error) {
+        console.warn("RV Gamifier: effect rendering failed", error);
       }
     }
-    let lastFlush = Date.now();
-    let isVisible = document.visibilityState === "visible";
-    let flushTimer = null;
-    let stopped = false;
-    let questionSyncTimer = null;
-    let questionPollTimer = null;
-    let observedPath = window.location.pathname;
-    const handleStorageChange = (changes, areaName) => {
-      if (areaName !== "local") return;
-      if (!changes?.[RV_STORAGE_KEY]) return;
-      syncStateInPlace(state, changes[RV_STORAGE_KEY].newValue);
-    };
-    const scheduleQuestionSync = () => {
-      if (stopped) return;
-      if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
-      questionSyncTimer = window.setTimeout(() => {
-        syncQuestionProgress(state).catch((error) => {
-          if (isInvalidatedError(error)) {
-            stopTrackingOnContextLoss();
-            return;
-          }
-          console.error("Revision Village Gamifier question sync failed:", error);
-        });
-      }, 180);
-    };
-    const observer = new MutationObserver(() => {
-      const nextPath = window.location.pathname;
-      if (nextPath !== observedPath) {
-        observedPath = nextPath;
-        state.currentPagePath = getLeafPath();
+    return response;
+  }
+  function startTracking() {
+    let sessionId = newSessionId();
+    let currentPageKey = getPageKey();
+    let tornDown = false;
+    let dismissWelcome = null;
+    let sessionPort = openSessionPort(sessionId);
+    const timeTracker = createTimeTracker({ send, pageKey: currentPageKey });
+    const questionTracker = createQuestionTracker({
+      send,
+      ui: ui_exports,
+      onPathChange: async ({ pageKey }) => {
+        currentPageKey = pageKey;
+        await timeTracker.setPageKey(pageKey);
+        await send({ type: "visit", pageKey });
       }
-      scheduleQuestionSync();
     });
-    const showDiff = (questionKey, state2) => showDifficultyPopup(questionKey, state2, {
-      saveDifficultyRating: (key, payload, st) => saveDifficultyRating(key, payload, st, saveState),
-      onAfterDismiss: pumpAchievementToastQueue
-    });
-    const removeToggleListeners = attachToggleClickListeners(state, () => stopped, showDiff);
-    const breakQuestionStreak = async () => {
-      if ((state.questionStreak?.current ?? 0) <= 0) return;
-      state.inventory = state.inventory ?? { questionStreakShields: 0 };
-      if ((state.inventory.questionStreakShields ?? 0) > 0) {
-        state.inventory.questionStreakShields -= 1;
-        state.questionStreak = {
-          ...state.questionStreak ?? {},
-          protectedAt: (/* @__PURE__ */ new Date()).toISOString()
-        };
-        await saveState(state);
-        return;
-      }
-      state.questionStreak = { ...state.questionStreak ?? {}, current: 0 };
-      playExtensionSound("lost streak.mp3", 0.5);
-      await saveState(state);
-    };
-    const stopTracking = ({ resetQuestionStreak = true } = {}) => {
-      if (stopped) return;
-      stopped = true;
-      isRunning = false;
-      if (flushTimer) window.clearInterval(flushTimer);
-      if (questionPollTimer) window.clearInterval(questionPollTimer);
-      if (questionSyncTimer) window.clearTimeout(questionSyncTimer);
-      if (typeof dismissWelcomeScreen === "function") dismissWelcomeScreen();
-      removeToggleListeners();
-      observer.disconnect();
-      chrome.storage.onChanged.removeListener(handleStorageChange);
-      document.removeEventListener("visibilitychange", handleVisibilityChange);
-      window.removeEventListener("pagehide", handlePageHide);
-      window.removeEventListener("beforeunload", handlePageHide);
-      if (resetQuestionStreak) {
-        breakQuestionStreak().catch((error) => {
-          if (!isInvalidatedError(error)) {
-            console.error("Revision Village Gamifier question streak reset failed:", error);
-          }
-        });
-      }
-    };
-    window.__rvGamifierStopTracking = stopTracking;
-    const flushTime = async ({ force = false } = {}) => {
-      if (stopped) return;
-      if (!isVisible) {
-        lastFlush = Date.now();
-        return;
-      }
-      const now = Date.now();
-      const elapsed = now - lastFlush;
-      lastFlush = now;
-      if (elapsed > 0) {
-        try {
-          const updated = await updateTimeSpent(state, elapsed, { force });
-          if (updated === false) stopTracking();
-        } catch (error) {
-          stopTrackingOnContextLoss();
-          return;
-        }
-      }
-    };
-    const handleVisibilityChange = async () => {
-      isVisible = document.visibilityState === "visible";
-      if (isVisible) {
-        lastFlush = Date.now();
-        return;
-      }
-      await flushTime({ force: true });
-    };
-    const handlePageHide = async () => {
+    function closeSessionPort({ detach }) {
       try {
-        await flushTime({ force: true });
-        await breakQuestionStreak();
-      } finally {
-        stopTracking({ resetQuestionStreak: false });
+        if (detach) sessionPort.detach();
+        else sessionPort.close();
+      } catch (error) {
       }
-    };
-    document.addEventListener("visibilitychange", handleVisibilityChange);
-    window.addEventListener("pagehide", handlePageHide);
-    window.addEventListener("beforeunload", handlePageHide);
-    chrome.storage.onChanged.addListener(handleStorageChange);
-    observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
-    scheduleQuestionSync();
-    questionPollTimer = window.setInterval(() => {
-      scheduleQuestionSync();
-    }, 2e3);
-    flushTimer = window.setInterval(() => {
-      flushTime().catch((error) => {
-        if (isInvalidatedError(error)) {
-          stopTrackingOnContextLoss();
-          return;
-        }
-        stopTrackingOnContextLoss();
+    }
+    function stop({ detach = true } = {}) {
+      if (tornDown) return;
+      tornDown = true;
+      closeSessionPort({ detach });
+      window.removeEventListener("pagehide", handlePageHide);
+      window.removeEventListener("pageshow", handlePageShow);
+      questionTracker.stop();
+      timeTracker.flush({ force: true }).catch(() => {
       });
-    }, SESSION_FLUSH_INTERVAL_MS);
+      timeTracker.stop();
+      if (typeof dismissWelcome === "function") {
+        try {
+          dismissWelcome();
+        } catch (error) {
+        }
+        dismissWelcome = null;
+      }
+      try {
+        teardownUI();
+      } catch (error) {
+        console.warn("RV Gamifier: UI teardown failed", error);
+      }
+      if (window.__rvGamifierStopTracking === stop) delete window.__rvGamifierStopTracking;
+      if (instance?.stop === stop) instance = null;
+    }
+    function handlePageHide(event) {
+      timeTracker.flush({ force: true }).catch(() => {
+      });
+      if (event?.persisted) {
+        timeTracker.pause();
+        questionTracker.pause();
+        return;
+      }
+      stop({ detach: false });
+    }
+    function handlePageShow(event) {
+      if (!event?.persisted || tornDown) return;
+      closeSessionPort({ detach: false });
+      sessionId = newSessionId();
+      sessionPort = openSessionPort(sessionId);
+      timeTracker.resume();
+      questionTracker.resume();
+    }
+    instance = { stop };
+    window.__rvGamifierStopTracking = stop;
+    window.addEventListener("pagehide", handlePageHide);
+    window.addEventListener("pageshow", handlePageShow);
+    try {
+      attachStyles2();
+      renderBadge2();
+    } catch (error) {
+      console.warn("RV Gamifier: UI bootstrap failed", error);
+    }
+    timeTracker.start();
+    questionTracker.start();
+    return (async () => {
+      const response = await send({ type: "visit", pageKey: currentPageKey });
+      if (tornDown || !response?.ok || welcomeShown) return;
+      welcomeShown = true;
+      try {
+        dismissWelcome = showWelcome2(response.state, {
+          // Audit M11: the pre-visit timestamp, not the one `visit` just wrote.
+          previousSeenAt: response.effects?.previousSeenAt ?? null,
+          onDisableSession: () => {
+            markSessionDisabled();
+            stop();
+          }
+        });
+      } catch (error) {
+        console.warn("RV Gamifier: welcome screen failed", error);
+      }
+    })();
+  }
+  async function initialize() {
+    if (!isRevisionVillagePage()) return;
+    if (instance || starting) return;
+    starting = true;
+    try {
+      if (isSessionDisabled()) return;
+      if (await readDisabledFlag()) return;
+      if (instance) return;
+      await startTracking();
+    } finally {
+      starting = false;
+    }
+  }
+  try {
+    chrome.storage.onChanged.addListener((changes, areaName) => {
+      if (areaName !== "local" || !changes[RV_DISABLED_KEY]) return;
+      if (changes[RV_DISABLED_KEY].newValue === true) {
+        instance?.stop();
+        return;
+      }
+      initialize().catch((error) => {
+        console.error("RV Gamifier: re-enable failed", error);
+      });
+    });
+  } catch (error) {
+    console.warn("RV Gamifier: could not watch the disabled flag", error);
   }
   initialize().catch((error) => {
     console.error("Revision Village Gamifier content script failed:", error);
-  });
-  chrome.storage.onChanged.addListener((changes, areaName) => {
-    if (areaName !== "local" || changes.rv_gamifier_disabled === void 0) return;
-    const nowDisabled = changes.rv_gamifier_disabled.newValue === true;
-    if (nowDisabled) {
-      if (typeof window.__rvGamifierStopTracking === "function") {
-        window.__rvGamifierStopTracking();
-      }
-    } else {
-      initialize().catch((error) => {
-        console.error("Revision Village Gamifier re-initialize failed:", error);
-      });
-    }
   });
 })();

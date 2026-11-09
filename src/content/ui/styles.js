@@ -1,9 +1,24 @@
-export function attachGlassToastStyles() {
-  if (document.getElementById("rv-gamifier-panel-style")) return;
+export const STYLE_ID = "rv-gamifier-panel-style";
 
-  const style = document.createElement("style");
-  style.id = "rv-gamifier-panel-style";
-  style.textContent = `
+const CSS = `
+    /* ── Badge ── */
+    #rv-gamifier-badge {
+      position: fixed;
+      bottom: 16px;
+      right: 16px;
+      z-index: 2147483647;
+      padding: 10px 12px;
+      border-radius: 999px;
+      background: rgba(17, 24, 39, 0.94);
+      color: #ffffff;
+      font-family: system-ui, sans-serif;
+      font-size: 12px;
+      line-height: 1;
+      box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+      pointer-events: none;
+    }
+
+    /* ── Glass toast ── */
     .rv-glass-toast {
       position: fixed;
       top: 20px;
@@ -66,6 +81,7 @@ export function attachGlassToastStyles() {
       line-height: 1;
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
       pointer-events: auto;
+      flex-shrink: 0;
     }
     .rv-glass-toast__lede {
       margin: 12px 0 14px;
@@ -74,14 +90,16 @@ export function attachGlassToastStyles() {
       line-height: 1.45;
       position: relative;
       z-index: 1;
+      min-height: 19px;
     }
     .rv-glass-toast__grid {
       display: grid;
-      grid-template-columns: repeat(3, 1fr);
+      grid-template-columns: repeat(auto-fit, minmax(84px, 1fr));
       gap: 10px;
       position: relative;
       z-index: 1;
     }
+    .rv-glass-toast__grid:empty { display: none; }
     .rv-glass-toast__metric {
       padding: 10px;
       border-radius: 14px;
@@ -115,8 +133,56 @@ export function attachGlassToastStyles() {
       background:
         linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06)),
         linear-gradient(160deg, rgba(92, 40, 0, 0.88), rgba(245, 158, 11, 0.72));
+      box-shadow:
+        0 20px 48px rgba(120, 53, 15, 0.3),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28);
     }
-@keyframes rv-levelup-badge-pulse {
+    .rv-glass-toast--violet .rv-glass-toast__card {
+      background:
+        linear-gradient(135deg, rgba(255, 255, 255, 0.24), rgba(255, 255, 255, 0.06)),
+        linear-gradient(160deg, rgba(49, 10, 101, 0.9), rgba(139, 92, 246, 0.72));
+      box-shadow:
+        0 20px 48px rgba(76, 29, 149, 0.32),
+        inset 0 1px 0 rgba(255, 255, 255, 0.28);
+    }
+    .rv-glass-toast--enter .rv-glass-toast__card {
+      animation: rv-glass-toast-enter 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+    }
+    .rv-glass-toast--exit .rv-glass-toast__card {
+      animation: rv-glass-toast-exit 320ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
+    }
+    @keyframes rv-glass-toast-enter {
+      0% {
+        opacity: 0;
+        transform: translate3d(24px, -18px, 0) scale(0.9) rotate(2deg);
+        filter: blur(8px);
+      }
+      60% {
+        opacity: 1;
+        transform: translate3d(0, 2px, 0) scale(1.015) rotate(0deg);
+        filter: blur(0);
+      }
+      100% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+        filter: blur(0);
+      }
+    }
+    @keyframes rv-glass-toast-exit {
+      0% {
+        opacity: 1;
+        transform: translate3d(0, 0, 0) scale(1);
+        filter: blur(0);
+      }
+      100% {
+        opacity: 0;
+        transform: translate3d(18px, -10px, 0) scale(0.94);
+        filter: blur(6px);
+      }
+    }
+
+    /* ── Level-up ── */
+    @keyframes rv-levelup-badge-pulse {
       0%   { box-shadow: 0 0 0 0 rgba(234, 179, 8, 0.85); transform: scale(1); }
       30%  { box-shadow: 0 0 0 10px rgba(234, 179, 8, 0.4); transform: scale(1.18); }
       60%  { box-shadow: 0 0 0 20px rgba(234, 179, 8, 0); transform: scale(1.08); }
@@ -145,6 +211,8 @@ export function attachGlassToastStyles() {
     .rv-levelup-overlay__card {
       position: relative;
       width: min(420px, calc(100vw - 40px));
+      max-height: 94vh;
+      overflow: hidden;
       border-radius: 28px;
       color: #fefce8;
       background:
@@ -158,7 +226,6 @@ export function attachGlassToastStyles() {
       padding: 36px 32px 28px;
       backdrop-filter: blur(20px) saturate(180%);
       -webkit-backdrop-filter: blur(20px) saturate(180%);
-      overflow: hidden;
       text-align: center;
       transform: scale(0.82) translateY(20px);
       animation: rv-overlay-card-in 560ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -210,7 +277,7 @@ export function attachGlassToastStyles() {
       font-weight: 900;
       line-height: 1;
       color: #fef08a;
-      text-shadow: 0 0 40px rgba(250, 204, 21, 0.6), 0 4px 16px rgba(0,0,0,0.4);
+      text-shadow: 0 0 40px rgba(250, 204, 21, 0.6), 0 4px 16px rgba(0, 0, 0, 0.4);
       position: relative;
       z-index: 1;
       animation: rv-num-pop 600ms cubic-bezier(0.16, 1, 0.3, 1) 200ms both;
@@ -245,6 +312,7 @@ export function attachGlassToastStyles() {
       padding: 10px 28px;
       font-size: 14px;
       font-weight: 600;
+      font-family: inherit;
       cursor: pointer;
       letter-spacing: 0.04em;
       transition: background 180ms, transform 100ms;
@@ -253,48 +321,8 @@ export function attachGlassToastStyles() {
       background: rgba(234, 179, 8, 0.32);
       transform: scale(1.04);
     }
-    .rv-glass-toast--enter .rv-glass-toast__card {
-      animation: rv-glass-toast-enter 540ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
-    }
-    .rv-glass-toast--exit .rv-glass-toast__card {
-      animation: rv-glass-toast-exit 320ms cubic-bezier(0.4, 0, 0.2, 1) forwards;
-    }
-    .rv-glass-toast--amber .rv-glass-toast__card {
-      box-shadow:
-        0 20px 48px rgba(120, 53, 15, 0.3),
-        inset 0 1px 0 rgba(255, 255, 255, 0.28);
-    }
-    @keyframes rv-glass-toast-enter {
-      0% {
-        opacity: 0;
-        transform: translate3d(24px, -18px, 0) scale(0.9) rotate(2deg);
-        filter: blur(8px);
-      }
-      60% {
-        opacity: 1;
-        transform: translate3d(0, 2px, 0) scale(1.015) rotate(0deg);
-        filter: blur(0);
-      }
-      100% {
-        opacity: 1;
-        transform: translate3d(0, 0, 0) scale(1);
-        filter: blur(0);
-      }
-    }
-    @keyframes rv-glass-toast-exit {
-      0% {
-        opacity: 1;
-        transform: translate3d(0, 0, 0) scale(1);
-        filter: blur(0);
-      }
-      100% {
-        opacity: 0;
-        transform: translate3d(18px, -10px, 0) scale(0.94);
-        filter: blur(6px);
-      }
-    }
 
-    /* ── Difficulty popup ── */
+    /* ── Rating popup ── */
     #rv-difficulty-popup {
       position: fixed;
       inset: 0;
@@ -302,6 +330,7 @@ export function attachGlassToastStyles() {
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 16px;
       background: rgba(2, 6, 23, 0.55);
       backdrop-filter: blur(4px);
       -webkit-backdrop-filter: blur(4px);
@@ -309,7 +338,9 @@ export function attachGlassToastStyles() {
     }
     .rv-diff__card {
       position: relative;
-      width: min(380px, calc(100vw - 40px));
+      width: min(400px, calc(100vw - 40px));
+      max-height: calc(100vh - 32px);
+      overflow-y: auto;
       border-radius: 24px;
       color: #ecfeff;
       background:
@@ -322,12 +353,13 @@ export function attachGlassToastStyles() {
       padding: 20px 20px 18px;
       backdrop-filter: blur(18px) saturate(160%);
       -webkit-backdrop-filter: blur(18px) saturate(160%);
-      overflow: hidden;
       will-change: transform, opacity, filter;
+      outline: none;
     }
     .rv-diff__shine {
       position: absolute;
       inset: 0;
+      border-radius: inherit;
       background:
         radial-gradient(circle at top left, rgba(255, 255, 255, 0.32), transparent 30%),
         radial-gradient(circle at bottom right, rgba(255, 255, 255, 0.10), transparent 36%);
@@ -368,8 +400,50 @@ export function attachGlassToastStyles() {
       box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
       flex-shrink: 0;
     }
+    .rv-diff__chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      margin: 14px 0 0;
+      position: relative;
+      z-index: 1;
+    }
+    .rv-diff__chip {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.07em;
+      text-transform: uppercase;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 255, 255, 0.18);
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(226, 232, 240, 0.86);
+      white-space: nowrap;
+    }
+    .rv-diff__chip--easy {
+      color: #86efac;
+      border-color: rgba(134, 239, 172, 0.45);
+      background: rgba(34, 197, 94, 0.14);
+    }
+    .rv-diff__chip--medium {
+      color: #fcd34d;
+      border-color: rgba(252, 211, 77, 0.45);
+      background: rgba(245, 158, 11, 0.14);
+    }
+    .rv-diff__chip--hard {
+      color: #fca5a5;
+      border-color: rgba(252, 165, 165, 0.45);
+      background: rgba(239, 68, 68, 0.16);
+    }
+    .rv-diff__chip--ref {
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      letter-spacing: 0.04em;
+      color: rgba(165, 243, 252, 0.92);
+      border-color: rgba(103, 232, 249, 0.32);
+      background: rgba(8, 145, 178, 0.18);
+    }
     .rv-diff__lede {
-      margin: 12px 0 16px;
+      margin: 14px 0 12px;
       color: rgba(226, 232, 240, 0.88);
       font-size: 13px;
       line-height: 1.45;
@@ -401,7 +475,6 @@ export function attachGlassToastStyles() {
     .rv-diff__slider-row {
       position: relative;
       z-index: 1;
-      margin-bottom: 0;
     }
     .rv-diff__slider {
       width: 100%;
@@ -412,7 +485,7 @@ export function attachGlassToastStyles() {
       border-radius: 999px;
       background: linear-gradient(to right, var(--rv-diff-fill, #4ade80) 0%, var(--rv-diff-fill, #4ade80) var(--rv-diff-pct, 50%), rgba(255, 255, 255, 0.22) var(--rv-diff-pct, 50%), rgba(255, 255, 255, 0.22) 100%);
       transition: background 180ms ease;
-      outline: none;
+      outline-offset: 6px;
       cursor: pointer;
     }
     .rv-diff__slider::-webkit-slider-thumb {
@@ -513,31 +586,14 @@ export function attachGlassToastStyles() {
       line-height: 1;
       transform-origin: center;
       margin: 0 2px;
-      transition: font-size 180ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .rv-diff__xp-val.rv-diff__xp-pop {
       animation: rv-diff-xp-pop 320ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     @keyframes rv-diff-xp-pop {
       0%   { transform: scale(1); }
-      35%  { transform: scale(1.72); }
+      35%  { transform: scale(1.5); }
       100% { transform: scale(1); }
-    }
-    #rv-difficulty-popup .rv-diff__card.rv-diff__shaking,
-    #rv-difficulty-popup.rv-diff--enter .rv-diff__card.rv-diff__shaking,
-    #rv-difficulty-popup.rv-diff--exit .rv-diff__card.rv-diff__shaking {
-      animation: rv-diff-shake 520ms cubic-bezier(0.36, 0.07, 0.19, 0.97) !important;
-    }
-    @keyframes rv-diff-shake {
-      0%,100% { opacity: 1; transform: translate3d(0,0,0) rotate(0deg); }
-      10%     { opacity: 1; transform: translate3d(-7px,0,0) rotate(-0.5deg); }
-      20%     { opacity: 1; transform: translate3d(8px,0,0) rotate(0.5deg); }
-      30%     { opacity: 1; transform: translate3d(-8px,-2px,0) rotate(-0.4deg); }
-      40%     { opacity: 1; transform: translate3d(7px,2px,0) rotate(0.4deg); }
-      50%     { opacity: 1; transform: translate3d(-5px,0,0) rotate(-0.3deg); }
-      60%     { opacity: 1; transform: translate3d(4px,0,0) rotate(0.2deg); }
-      70%     { opacity: 1; transform: translate3d(-3px,0,0); }
-      80%     { opacity: 1; transform: translate3d(2px,0,0); }
     }
     .rv-diff__actions {
       display: flex;
@@ -554,6 +610,7 @@ export function attachGlassToastStyles() {
       color: #082f49;
       font-size: 13px;
       font-weight: 700;
+      font-family: inherit;
       cursor: pointer;
     }
     .rv-diff__skip {
@@ -563,7 +620,16 @@ export function attachGlassToastStyles() {
       background: transparent;
       color: rgba(226, 232, 240, 0.78);
       font-size: 13px;
+      font-family: inherit;
       cursor: pointer;
+    }
+    .rv-diff__queue {
+      margin: 10px 0 0;
+      text-align: center;
+      font-size: 11px;
+      color: rgba(226, 232, 240, 0.45);
+      position: relative;
+      z-index: 1;
     }
     #rv-difficulty-popup.rv-diff--enter .rv-diff__card {
       animation: rv-diff-enter 480ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
@@ -581,7 +647,7 @@ export function attachGlassToastStyles() {
       100% { opacity: 0; transform: scale(0.92); filter: blur(4px); }
     }
 
-    /* ── Welcome Screen ── */
+    /* ── Welcome screen ── */
     #rv-welcome {
       position: fixed;
       inset: 0;
@@ -589,19 +655,21 @@ export function attachGlassToastStyles() {
       display: flex;
       align-items: center;
       justify-content: center;
+      padding: 16px;
       background: rgba(2, 6, 23, 0.78);
       backdrop-filter: blur(14px) saturate(140%);
       -webkit-backdrop-filter: blur(14px) saturate(140%);
       opacity: 0;
       transition: opacity 420ms ease;
+      font-family: system-ui, sans-serif;
+      overflow-y: auto;
     }
     #rv-welcome.rv-wc--enter { opacity: 1; }
     #rv-welcome.rv-wc--exit  { opacity: 0; }
     .rv-wc__card {
       position: relative;
-      width: min(860px, calc(100vw - 32px));
-      height: min(860px, calc(100vw - 32px));
-      max-height: 96vh;
+      width: min(860px, calc(100vw - 32px), calc(96vh - 32px));
+      height: min(860px, calc(100vw - 32px), calc(96vh - 32px));
       overflow: visible;
       border-radius: 50%;
       border: 1px solid rgba(255, 255, 255, 0.1);
@@ -620,6 +688,7 @@ export function attachGlassToastStyles() {
       transition:
         transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
         opacity 420ms ease;
+      outline: none;
     }
     #rv-welcome.rv-wc--enter .rv-wc__card {
       opacity: 1;
@@ -721,7 +790,7 @@ export function attachGlassToastStyles() {
     }
     @keyframes rv-wc-blink {
       0%  { color: #67e8f9; }
-      50% { color: rgba(0,0,0,0); }
+      50% { color: rgba(0, 0, 0, 0); }
     }
     .rv-wc__hero {
       text-align: center;
@@ -743,12 +812,6 @@ export function attachGlassToastStyles() {
       -webkit-background-clip: text;
       background: linear-gradient(135deg, #67e8f9, #37d3c2);
     }
-    .rv-wc__hero-title--glass {
-      background: linear-gradient(135deg, #bae6fd, #e0f2fe, #7dd3fc, #bae6fd);
-      background-size: 200% auto;
-      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
-      animation: rv-wc-shimmer-ice 4s linear infinite;
-    }
     .rv-wc__hero-title--bronze {
       background: linear-gradient(135deg, #cd7f32, #e8a96a);
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
@@ -768,9 +831,15 @@ export function attachGlassToastStyles() {
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
       animation: rv-wc-shimmer-ice 3.4s linear infinite;
     }
-    .rv-wc__hero-title--onyx {
+    .rv-wc__hero-title--diamond {
+      background: linear-gradient(135deg, #a5f3fc, #e0f2fe, #67e8f9, #a5f3fc);
+      background-size: 200% auto;
+      -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
+      animation: rv-wc-shimmer-ice 4s linear infinite;
+    }
+    .rv-wc__hero-title--grandmaster {
       font-family: Georgia, "Times New Roman", serif;
-      font-size: 30px;
+      font-size: 26px;
       background: linear-gradient(135deg, #22d3ee, #818cf8, #22d3ee);
       background-size: 200% auto;
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
@@ -804,6 +873,11 @@ export function attachGlassToastStyles() {
       z-index: 2;
       white-space: nowrap;
     }
+    .rv-wc__bubbles {
+      position: absolute;
+      inset: 0;
+      pointer-events: none;
+    }
     .rv-wc__bubble {
       position: absolute;
       top: 50%;
@@ -829,14 +903,7 @@ export function attachGlassToastStyles() {
       align-items: center;
       justify-content: center;
       gap: 2px;
-      transition: transform 160ms ease, box-shadow 160ms ease;
       cursor: default;
-    }
-    .rv-wc__bubble:hover {
-      box-shadow:
-        0 12px 32px rgba(2, 6, 23, 0.6),
-        inset 0 1px 0 rgba(255, 255, 255, 0.22),
-        0 0 0 1px rgba(103, 232, 249, 0.3);
     }
     .rv-wc__bubble-label {
       font-size: 10px;
@@ -909,7 +976,104 @@ export function attachGlassToastStyles() {
       color: rgba(255, 255, 255, 0.8);
       border-color: rgba(255, 255, 255, 0.4);
     }
-  `;
 
+    /* Compact welcome: the orbit does not fit — stack it. */
+    @media (max-width: 860px), (max-height: 860px) {
+      #rv-welcome { align-items: flex-start; }
+      .rv-wc__card {
+        width: min(560px, calc(100vw - 24px));
+        height: auto;
+        max-height: none;
+        border-radius: 28px;
+        padding: 22px 18px 20px;
+        margin: auto;
+      }
+      .rv-wc__orbital {
+        flex-direction: column;
+        gap: 16px;
+        height: auto;
+      }
+      .rv-wc__ascii { display: none; }
+      .rv-wc__center-top {
+        position: static;
+        transform: none;
+        white-space: normal;
+      }
+      .rv-wc__bubbles {
+        position: static;
+        display: flex;
+        flex-wrap: wrap;
+        gap: 8px;
+        justify-content: center;
+      }
+      .rv-wc__bubble {
+        position: static;
+        transform: none !important;
+        margin: 0;
+        width: auto;
+        min-width: 92px;
+        height: auto;
+        border-radius: 16px;
+        padding: 10px 12px;
+      }
+      .rv-wc__actions {
+        position: static;
+        transform: none;
+        white-space: normal;
+      }
+    }
+    @media (max-width: 420px) {
+      .rv-wc__clock { font-size: 34px; }
+      .rv-wc__hero { font-size: 15px; }
+      .rv-wc__hero-title { font-size: 17px; }
+      .rv-diff__card { padding: 16px 14px 14px; }
+      .rv-levelup-overlay__level-num { font-size: 64px; }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      #rv-levelup-overlay, #rv-levelup-overlay *,
+      #rv-difficulty-popup, #rv-difficulty-popup *,
+      #rv-welcome, #rv-welcome *,
+      .rv-glass-toast, .rv-glass-toast *,
+      #rv-gamifier-badge {
+        animation: none !important;
+        transition: none !important;
+      }
+      #rv-welcome,
+      #rv-levelup-overlay,
+      .rv-wc__card,
+      .rv-glass-toast__card,
+      .rv-levelup-overlay__card,
+      .rv-levelup-overlay__level-num {
+        opacity: 1 !important;
+        transform: none !important;
+      }
+      #rv-welcome.rv-wc--exit,
+      #rv-welcome.rv-wc--exit .rv-wc__card {
+        opacity: 0 !important;
+      }
+      .rv-levelup-overlay__particles { display: none !important; }
+      .rv-wc__colon { color: #67e8f9 !important; }
+    }
+`;
+
+export function attachStyles() {
+  if (document.getElementById(STYLE_ID)) return;
+
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = CSS;
   document.documentElement.appendChild(style);
+}
+
+export function removeStyles() {
+  document.getElementById(STYLE_ID)?.remove();
+}
+
+export function prefersReducedMotion() {
+  try {
+    return Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches);
+  } catch {
+    return false;
+  }
 }

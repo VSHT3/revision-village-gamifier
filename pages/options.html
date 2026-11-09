@@ -30,12 +30,12 @@
               <h2 id="options-hero-title">Display Name</h2>
             </div>
             <p class="lede">
-              Manage extension preferences outside the side panel. Changes here update the same
-              storage-backed state used by the extension UI.
+              Preferences are stored by the extension background worker, the single writer of the
+              gamifier state, so the side panel updates as soon as a change is saved.
             </p>
           </section>
 
-          <section class="view view--active" aria-label="Settings form">
+          <section class="view view--active" aria-label="Profile settings">
             <form class="settings-form" id="options-form">
               <label class="settings-field" for="profile-name">
                 <span class="settings-field__label">Display Name</span>
@@ -50,20 +50,16 @@
                 />
               </label>
 
-              <p class="status" id="options-status">
-                Choose the name shown in the rank hero inside the extension.
-              </p>
-
               <label class="settings-field" for="title-select">
                 <span class="settings-field__label">Active Title</span>
-                <select
-                  class="settings-input"
-                  id="title-select"
-                  name="titleSelect"
-                >
+                <select class="settings-input" id="title-select" name="titleSelect">
                   <option value="">Loading titles…</option>
                 </select>
               </label>
+
+              <p class="status" id="options-status">
+                Choose the name and rank title shown in the side panel hero.
+              </p>
 
               <div class="settings-actions">
                 <button class="menu-item" type="submit">
@@ -76,28 +72,66 @@
             </form>
           </section>
 
+          <section class="view view--active" aria-label="Study settings">
+            <div class="settings-section">
+              <div>
+                <p class="eyebrow">Study</p>
+                <h2>Daily Goal</h2>
+              </div>
+              <p class="lede">
+                How many completed questions count as a finished day. The side panel ring, the daily
+                streak and the goal achievements all use this number.
+              </p>
+
+              <form class="settings-form" id="goal-form">
+                <label class="settings-field" for="daily-goal">
+                  <span class="settings-field__label">Questions per day (1–100)</span>
+                  <input
+                    class="settings-input"
+                    id="daily-goal"
+                    name="dailyGoal"
+                    type="number"
+                    min="1"
+                    max="100"
+                    step="1"
+                    inputmode="numeric"
+                  />
+                </label>
+
+                <div class="settings-actions">
+                  <button class="menu-item" type="submit">
+                    <span>
+                      <strong>Save Daily Goal</strong>
+                      <em>Update the target used by the side panel goal ring</em>
+                    </span>
+                  </button>
+                </div>
+              </form>
+            </div>
+          </section>
+
           <section class="view view--active" aria-label="Testing controls">
             <div class="settings-section">
               <div>
                 <p class="eyebrow">Testing</p>
-                <h2>Time and Achievements</h2>
+                <h2>Time and Progress</h2>
               </div>
               <p class="lede">
-                Use these controls to test unlocks and reset tracked progress without waiting on
-                live study sessions.
+                Add tracked study time by hand to test focus milestones without a live study session.
               </p>
 
               <div class="options-summary" id="options-summary"></div>
 
               <form class="settings-form" id="time-adjust-form">
                 <label class="settings-field" for="manual-minutes">
-                  <span class="settings-field__label">Add Study Time</span>
+                  <span class="settings-field__label">Add Study Time (1–600 minutes)</span>
                   <input
                     class="settings-input"
                     id="manual-minutes"
                     name="manualMinutes"
                     type="number"
                     min="1"
+                    max="600"
                     step="1"
                     value="30"
                     inputmode="numeric"
@@ -108,7 +142,7 @@
                   <button class="menu-item" type="submit">
                     <span>
                       <strong>Add Minutes</strong>
-                      <em>Increase total time and update achievement progress</em>
+                      <em>Logged against the manual testing page key</em>
                     </span>
                   </button>
                 </div>
@@ -120,13 +154,14 @@
             <button class="menu-item menu-item--danger options-reset-btn" type="button" id="reset-progress">
               <span>
                 <strong>Reset Progress</strong>
-                <em>Clear all time, achievements, XP and level</em>
+                <em>Clears XP, levels, braincells, shields, streaks, time, questions, skills and achievements. Your display name, title and daily goal are kept.</em>
               </span>
             </button>
           </div>
         </div>
       </section>
     </main>
+    <script src="../dist/rv-core.js"></script>
     <script src="../popup-state.js"></script>
     <script src="options.js"></script>
   </body>

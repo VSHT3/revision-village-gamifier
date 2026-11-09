@@ -1,20 +1,13 @@
-import { attachGlassToastStyles } from "../ui/styles.js";
-import { playExtensionSound } from "../utils/audio.js";
+import { attachStyles, prefersReducedMotion } from "./styles.js";
+import { escapeHtml } from "./html.js";
+import { blockToasts, unblockToasts } from "./toast.js";
 
-export function onLevelUp(prevLevel, newLevel, state) {
-  pulseLevelBadge(state);
-  playLevelUpSound();
-  if (newLevel % 5 === 0) {
-    showLevelUpOverlay(newLevel);
-  }
-}
+const OVERLAY_ID = "rv-levelup-overlay";
 
-export function pulseLevelBadge(state) {
-  state.levelUpPending = true;
-}
+let activeOverlay = null;
 
-export function playLevelUpSound() {
-  playExtensionSound("levelup.mp3", 0.55);
+export function isLevelUpOverlayActive() {
+  return Boolean(activeOverlay);
 }
 
 export function getLevelUpTier(level) {
@@ -64,13 +57,8 @@ export function getLevelUpTier(level) {
   };
 }
 
-export function showLevelUpOverlay(level) {
-  if (document.getElementById("rv-levelup-overlay")) return;
-  attachGlassToastStyles();
-
-  const tier = getLevelUpTier(level);
-
-  const particles = Array.from({ length: tier.particleCount }, (_, i) => {
+function buildParticles(tier) {
+  return Array.from({ length: tier.particleCount }, (_, i) => {
     const angle = (i / tier.particleCount) * 360 + Math.random() * 15;
     const rad = (angle * Math.PI) / 180;
     const [minD, maxD] = tier.particleDist;
@@ -83,38 +71,89 @@ export function showLevelUpOverlay(level) {
     const delay = Math.floor(Math.random() * 300);
     return `<div class="rv-levelup-overlay__particle" style="left:calc(50% + ${tx / 2}px);--tx:${tx}px;--ty:${ty}px;--dur:${dur}ms;--delay:${delay}ms;background:${color};width:${size}px;height:${size}px;"></div>`;
   }).join("");
+}
+
+// `from` is the pre-award level; a single award can span several levels, so the
+// headline reports the jump rather than assuming +1.
+export function showLevelUpOverlay(level, { from = null } = {}) {
+  const newLevel = Number(level) || 1;
+  if (activeOverlay || document.getElementById(OVERLAY_ID)) return;
+  attachStyles();
+
+  const reduced = prefersReducedMotion();
+  const tier = getLevelUpTier(newLevel);
+  const gained = Number.isFinite(Number(from)) ? Math.max(0, newLevel - Number(from)) : 0;
+  const label = gained > 1 ? `+${gained} levels` : "Level reached";
+  const particles = reduced ? "" : buildParticles(tier);
 
   const overlay = document.createElement("div");
-  overlay.id = "rv-levelup-overlay";
+  overlay.id = OVERLAY_ID;
   overlay.innerHTML = `
-    <div class="rv-levelup-overlay__card" style="
+    <div class="rv-levelup-overlay__card" role="dialog" aria-modal="true" aria-label="Level ${escapeHtml(newLevel)} reached" style="
       background: linear-gradient(135deg, rgba(255,255,255,0.22), rgba(255,255,255,0.04)), ${tier.cardBg};
       box-shadow: 0 32px 72px ${tier.glow}, 0 0 0 1px ${tier.border}, inset 0 1px 0 rgba(255,255,255,0.28);
       border-color: ${tier.border};
     ">
       <div class="rv-levelup-overlay__shine"></div>
       <div class="rv-levelup-overlay__particles">${particles}</div>
-      <p class="rv-levelup-overlay__eyebrow">${tier.emoji} ${tier.name} milestone</p>
-      <span class="rv-levelup-overlay__level-num" style="color:${tier.numColor};text-shadow:${tier.numShadow}">${level}</span>
-      <p class="rv-levelup-overlay__label">Level reached</p>
+      <p class="rv-levelup-overlay__eyebrow">${escapeHtml(tier.emoji)} ${escapeHtml(tier.name)} milestone</p>
+      <span class="rv-levelup-overlay__level-num" style="color:${tier.numColor};text-shadow:${tier.numShadow}">${escapeHtml(newLevel)}</span>
+      <p class="rv-levelup-overlay__label">${escapeHtml(label)}</p>
       <p class="rv-levelup-overlay__title">Keep pushing.</p>
       <button class="rv-levelup-overlay__dismiss" style="border-color:${tier.border};color:${tier.numColor}" type="button">Continue →</button>
     </div>
   `;
 
-  document.body.appendChild(overlay);
+  const previousFocus = document.activeElement;
+  const button = overlay.querySelector(".rv-levelup-overlay__dismiss");
+  let dismissed = false;
+  let autoTimer = null;
+  let removeTimer = null;
 
   const dismiss = () => {
-    overlay.style.transition = "opacity 280ms ease";
+    if (dismissed) return;
+    dismissed = true;
+    if (autoTimer !== null) window.clearTimeout(autoTimer);
+    if (removeTimer !== null) window.clearTimeout(removeTimer);
+    window.removeEventListener("keydown", onKeyDown, true);
+    overlay.style.transition = reduced ? "none" : "opacity 280ms ease";
     overlay.style.opacity = "0";
-    setTimeout(() => overlay.remove(), 300);
+    removeTimer = window.setTimeout(() => overlay.remove(), reduced ? 0 : 300);
+    activeOverlay = null;
+    unblockToasts();
+    if (previousFocus && typeof previousFocus.focus === "function" && previousFocus.isConnected) {
+      try { previousFocus.focus({ preventScroll: true }); } catch { /* focus may be refused */ }
+    }
   };
 
-  overlay.querySelector(".rv-levelup-overlay__dismiss").addEventListener("click", dismiss);
-  overlay.addEventListener("click", (e) => { if (e.target === overlay) dismiss(); });
+  function onKeyDown(event) {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      dismiss();
+      return;
+    }
+    // Keep the overlay modal: no keyboard activation of the page beneath.
+    if (event.key === "Tab") {
+      event.preventDefault();
+      button?.focus({ preventScroll: true });
+    }
+  }
 
-  const onKey = (e) => { if (e.key === "Escape") { window.removeEventListener("keydown", onKey); dismiss(); } };
-  window.addEventListener("keydown", onKey);
+  overlay.addEventListener("click", (event) => {
+    if (event.target === overlay) dismiss();
+  });
+  button?.addEventListener("click", dismiss);
+  window.addEventListener("keydown", onKeyDown, true);
 
-  setTimeout(dismiss, tier.autoDismiss);
+  blockToasts();
+  (document.body ?? document.documentElement).appendChild(overlay);
+  button?.focus({ preventScroll: true });
+
+  autoTimer = window.setTimeout(dismiss, tier.autoDismiss);
+  activeOverlay = { destroy: dismiss };
+}
+
+export function clearLevelUpOverlay() {
+  if (activeOverlay) activeOverlay.destroy();
+  document.getElementById(OVERLAY_ID)?.remove();
 }

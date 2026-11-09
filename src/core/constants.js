@@ -1,0 +1,13 @@
+export const RV_STORAGE_KEY = "rv_gamifier_state";
+export const RV_DISABLED_KEY = "rv_gamifier_disabled";
+export const STATE_VERSION = 2;
+export const MAX_LEVEL = 50;
+export const FOCUS_MILESTONE_SECONDS = 300;
+export const MAX_TIME_DELTA_MS = 60000;
+export const IDLE_TIMEOUT_MS = 300000;
+export const QSS_COST = 2;
+export const DEFAULT_DAILY_GOAL = 5;
+export const DAILY_RETENTION_DAYS = 60;
+export const PROFILE_NAME_MAX_LENGTH = 40;
+export const MANUAL_TIME_PAGE_KEY = "manual/testing-session";
+export const MAX_XP_MULTIPLIER = 3;

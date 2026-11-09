@@ -1,85 +1,155 @@
-import { attachGlassToastStyles } from "./styles.js";
+import { attachStyles } from "./styles.js";
+import { escapeHtml } from "./html.js";
 
-export function buildGlassToast({ id, eyebrow, title, lede, metrics, accent = "teal" }) {
-  if (document.getElementById(id)) return null;
+// Serial toast queue. At most one toast is visible; toasts raised while a modal
+// surface (rating popup / level-up overlay) is open are held, never mounted
+// behind it, and are flushed when the modal closes.
+let queue = [];
+let active = null;
+let blockCount = 0;
+let seq = 0;
+
+export function blockToasts() {
+  blockCount += 1;
+}
+
+export function unblockToasts() {
+  blockCount = Math.max(0, blockCount - 1);
+  pump();
+}
+
+export function queueToast(spec) {
+  if (!spec) return;
+  queue.push(spec);
+  pump();
+}
+
+export function clearToasts() {
+  queue = [];
+  if (active) {
+    const current = active;
+    active = null;
+    current.destroy();
+  }
+}
+
+function pump() {
+  if (active || blockCount > 0 || queue.length === 0) return;
+  const spec = queue.shift();
+  active = mountToast(spec, () => {
+    active = null;
+    pump();
+  });
+  if (!active) pump();
+}
+
+function buildToast({ eyebrow, title, lede, metrics = [], accent = "teal" }) {
+  seq += 1;
 
   const panel = document.createElement("div");
-  panel.id = id;
-  panel.className = `rv-glass-toast rv-glass-toast--${accent}`;
+  panel.id = `rv-glass-toast-${seq}`;
+  panel.className = `rv-glass-toast rv-glass-toast--${escapeHtml(accent)}`;
 
   const metricsHtml = metrics
     .map(
       (metric) => `
         <div class="rv-glass-toast__metric">
-          <span>${metric.label}</span>
-          <strong>${metric.value}</strong>
+          <span>${escapeHtml(metric.label)}</span>
+          <strong>${escapeHtml(metric.value)}</strong>
         </div>`
     )
     .join("");
 
+  // The live region is appended empty; its text is filled on the next frame so
+  // assistive tech sees a content change rather than pre-populated markup.
   panel.innerHTML = `
-    <div class="rv-glass-toast__card" role="status" aria-live="polite" aria-label="${title}">
+    <div class="rv-glass-toast__card" role="status" aria-live="polite">
       <div class="rv-glass-toast__shine"></div>
       <div class="rv-glass-toast__header">
         <div>
-          <p class="rv-glass-toast__eyebrow">${eyebrow}</p>
-          <h2>${title}</h2>
+          <p class="rv-glass-toast__eyebrow">${escapeHtml(eyebrow)}</p>
+          <h2></h2>
         </div>
         <button type="button" aria-label="Dismiss" class="rv-glass-toast__close">×</button>
       </div>
-      <p class="rv-glass-toast__lede">${lede}</p>
+      <p class="rv-glass-toast__lede"></p>
       <div class="rv-glass-toast__grid">${metricsHtml}</div>
     </div>
   `;
 
-  return panel;
+  return { panel, title: title ?? "", lede: lede ?? "" };
 }
 
-export function mountGlassToast(panel, { autoDismissMs = 3800, onDismiss = null } = {}) {
-  attachGlassToastStyles();
-  panel.classList.add("rv-glass-toast--enter");
+function mountToast(spec, onDone) {
+  attachStyles();
 
-  const closeButton = panel.querySelector(".rv-glass-toast__close");
-  const card = panel.querySelector(".rv-glass-toast__card");
+  const { panel, title, lede } = buildToast(spec);
+  const autoDismissMs = Number(spec.autoDismissMs) > 0 ? Number(spec.autoDismissMs) : 4200;
+
   let removalTimer = null;
   let autoDismissTimer = null;
-  let dismissed = false;
+  let fillFrame = null;
+  let finished = false;
 
   const cleanup = () => {
-    if (autoDismissTimer) window.clearTimeout(autoDismissTimer);
-    if (removalTimer) window.clearTimeout(removalTimer);
+    if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
+    if (removalTimer !== null) window.clearTimeout(removalTimer);
+    if (fillFrame !== null) window.cancelAnimationFrame(fillFrame);
+    autoDismissTimer = null;
+    removalTimer = null;
+    fillFrame = null;
     window.removeEventListener("keydown", onKeyDown);
+    panel.removeEventListener("animationend", onAnimationEnd);
   };
 
-  const removePanel = () => {
-    if (dismissed) return;
-    dismissed = true;
+  const finish = () => {
+    if (finished) return;
+    finished = true;
     cleanup();
     panel.remove();
-    if (typeof onDismiss === "function") onDismiss();
+    onDone();
   };
 
   const dismiss = () => {
-    if (dismissed || panel.classList.contains("rv-glass-toast--exit")) return;
+    if (finished || panel.classList.contains("rv-glass-toast--exit")) return;
     panel.classList.remove("rv-glass-toast--enter");
     panel.classList.add("rv-glass-toast--exit");
-    if (autoDismissTimer) window.clearTimeout(autoDismissTimer);
-    removalTimer = window.setTimeout(removePanel, 340);
+    if (autoDismissTimer !== null) window.clearTimeout(autoDismissTimer);
+    removalTimer = window.setTimeout(finish, 340);
   };
 
-  const onKeyDown = (event) => {
+  function onKeyDown(event) {
     if (event.key === "Escape") dismiss();
-  };
+  }
 
-  if (closeButton) closeButton.addEventListener("click", dismiss);
+  function onAnimationEnd(event) {
+    if (event.animationName === "rv-glass-toast-exit") finish();
+  }
+
+  panel.querySelector(".rv-glass-toast__close")?.addEventListener("click", dismiss);
+  panel.addEventListener("animationend", onAnimationEnd);
   window.addEventListener("keydown", onKeyDown);
-  autoDismissTimer = window.setTimeout(dismiss, autoDismissMs);
-  panel.addEventListener("animationend", (event) => {
-    if (event.animationName === "rv-glass-toast-exit") {
-      removePanel();
-    }
+
+  panel.classList.add("rv-glass-toast--enter");
+  document.documentElement.appendChild(panel);
+
+  fillFrame = window.requestAnimationFrame(() => {
+    fillFrame = null;
+    const heading = panel.querySelector(".rv-glass-toast__card h2");
+    const ledeEl = panel.querySelector(".rv-glass-toast__lede");
+    if (heading) heading.textContent = title;
+    if (ledeEl) ledeEl.textContent = lede;
   });
 
-  document.documentElement.appendChild(panel);
-  return { dismiss, card };
+  autoDismissTimer = window.setTimeout(dismiss, autoDismissMs);
+
+  return {
+    dismiss,
+    destroy: () => {
+      if (finished) return;
+      finished = true;
+      cleanup();
+      panel.remove();
+    }
+  };
 }
