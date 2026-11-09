@@ -61,6 +61,30 @@ strip, braincells, daily-goal ring, stats tiles, and the Skills / Achievements /
 unlocks at level 5), plus buttons to the Shop and Options pages. A pill on the panel pauses or
 resumes tracking; the in-page welcome card also offers "disable for this session".
 
+**Account sync (RV history import).** When you open a Revision Village page while logged in, the
+extension asks RV's own API what you have already done and folds that history in, so the skills
+bars and the question-count achievements reflect your real account instead of starting from zero.
+It imports:
+
+- every questionbank question you have ticked **Complete** (one stored record each, marked
+  `imported`),
+- how many quiz questions you have completed (a count),
+- your **revisit** bookmarks (count + question ids),
+- per-subtopic **progress percentages**, used to infer a subtopic's total question count when the
+  extension has not seen that page yet,
+- the subject / topic / subtopic catalogue needed to name and link those subtopics.
+
+**Imports never award XP.** No points, no levels, no braincells, no daily counters, and neither the
+daily streak nor the question streak is touched — importing a year of history cannot inflate your
+level or fake a streak. Imported questions do count toward **skills** (the per-subtopic bars) and
+toward the **question-count and subtopic achievements**, so unlocks earned by real past work still
+appear. Questions the extension already recorded itself are left untouched, so a sync never
+overwrites a rating or the XP you actually earned.
+
+Sync runs on RV page load, at most **once every 10 minutes**, and only while you are logged in. If
+you are logged out — or RV's API refuses the request — the sync is skipped silently and everything
+else keeps working.
+
 ## Install / development
 
 Requires Node 20+ and **pnpm** (npm is not used in this repo).
@@ -105,7 +129,7 @@ observes — it never edits extension source.
 manifest.json          MV3: side panel, storage + sidePanel permissions, revisionvillage.com hosts
 src/core/              pure, no chrome.* and no DOM: constants, schema, dates, xp, achievements, reducers
 src/background/        service worker: the single writer
-src/content/           content script: page parsing, question + time tracking, in-page UI
+src/content/           content script: page parsing, question + time tracking, RV account sync, in-page UI
 src/pages/             state-global.js -> window.RVCore for plain-script extension pages
 scripts/build.mjs      esbuild: three bundles into dist/
 popup-state.js         shared read-only state helpers (window.RVPopupState)
@@ -114,6 +138,7 @@ popup.js, popup.css    panel router + styles
 sidepanel.html         the panel shell
 pages/                 options.html and shop.html standalone pages
 test/                  unit tests + headless harness and fixture
+docs/rv-api.md         reference for RV's private API used by account sync
 ```
 
 **Single writer.** Only the background service worker writes
@@ -130,25 +155,32 @@ The worker applies events strictly one at a time through a promise queue — rea
 `effects` is what the page turns into toasts, sounds and level-up overlays.
 
 **Events** (all reduced in `src/core/reducers.js`): `visit`, `time`, `pageProgress`,
-`questionCompleted`, `rateQuestion`, `endSession`, `purchase`, `setProfile`, `setSettings`,
-`addManualTime`, `clearLevelUpPending`, `reset`.
+`questionCompleted`, `rateQuestion`, `rvSync`, `endSession`, `purchase`, `setProfile`,
+`setSettings`, `addManualTime`, `clearLevelUpPending`, `reset`.
 
 **State** lives under one key, `rv_gamifier_state` (version 2, normalized and migrated from v1 on
 install/update); the separate boolean `rv_gamifier_disabled` pauses tracking. The state holds
 profile, settings, progression, economy, inventory, daily + question streaks, per-day rollups,
-per-page time and progress, a record per completed question, and per-subtopic skills.
+per-page time and progress, a record per completed question, per-subtopic skills, and the last
+account-sync summary (`rvSync`).
 
 ## Privacy
 
-- All data is stored locally in `chrome.storage.local`. Nothing is uploaded; the extension makes
-  **no network requests** of its own and has no analytics.
+- All data is stored locally in `chrome.storage.local`. Nothing is uploaded to anyone but Revision
+  Village itself, and there is no analytics or telemetry.
+- The only network requests are the account-sync calls to **`api.revisionvillage.com`**, RV's own
+  backend. They are **read-only** (`POST …/search` and `…/progress/entities` queries — the
+  extension never writes to your RV account) and they go nowhere else.
+- Sync authenticates as *you*: the content script reads the access token RV already stores in its
+  own non-HttpOnly Cognito cookie on `revisionvillage.com` and puts it in the `Authorization`
+  header of those requests. The token is used for the request and then dropped — it is never
+  persisted, logged, or sent anywhere except back to RV. No RV password or login is ever involved.
+  Logged out means no token, which means no sync.
 - Permissions are `storage` and `sidePanel`; host permissions are limited to
-  `*://*.revisionvillage.com/*` (plus the bare domain). The two bundled sound files are the only
-  web-accessible resources, exposed to that same scope.
-- Your RV account is never touched: the extension reads the page you already loaded and never
-  writes to RV or calls its API.
+  `*://*.revisionvillage.com/*` (plus the bare domain), which covers both the site and its API. The
+  two bundled sound files are the only web-accessible resources, exposed to that same scope.
 
-## A note on RV's markup
+## A note on RV's markup and API
 
 The content script observes Revision Village through its durable hooks:
 `data-analytics-name="toggleQuestionCompletion"` with `data-analytics-attrs`
@@ -158,3 +190,11 @@ marks. Emotion class hashes and the Next.js `buildId` change on every deploy and
 on, and `__NEXT_DATA__` is trusted only while its own route still matches the current path (it is
 not refreshed on soft SPA navigation). Even so, this is third-party markup: RV can change it at any
 time, in which case tracking degrades (no questions detected) rather than corrupting stored data.
+
+Account sync leans on the same kind of third-party surface: RV has **no public API**, so sync uses
+the private endpoints the site itself calls. They are documented, with request/response shapes and
+the capture date, in [`docs/rv-api.md`](docs/rv-api.md). If sync stops working (nothing imported,
+or console errors from `api.revisionvillage.com`), RV most likely changed the API: re-capture the
+site's own requests in DevTools → Network filtered on `api.revisionvillage.com`, then update
+`docs/rv-api.md` and `src/content/rv-api.js` together. A broken sync is non-fatal — it is skipped
+and normal in-page tracking continues.

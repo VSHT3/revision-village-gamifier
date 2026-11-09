@@ -450,6 +450,43 @@ function getFocusMilestones(state) {
   return Math.max(0, Math.floor(toFiniteNumber(state?.focusMilestones)));
 }
 
+/* -------------------------------------------------------------- rv sync */
+
+/** Short relative label for a sync timestamp, e.g. "just now", "4m ago". */
+function formatRelativeTime(isoish, now = Date.now()) {
+  if (!isoish) return "never";
+  const time = typeof isoish === "number" ? isoish : Date.parse(isoish);
+  if (!Number.isFinite(time)) return "never";
+  const deltaSeconds = Math.round((now - time) / 1000);
+  if (deltaSeconds < 45) return "just now";
+  const minutes = Math.round(deltaSeconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.round(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.round(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  return formatDate(time);
+}
+
+/**
+ * Read-side view of state.rvSync (Revision Village account import).
+ * Tolerates a missing/partial block so the first run renders an empty state.
+ */
+function getRvSync(state) {
+  const raw = state?.rvSync ?? null;
+  const syncedAt = typeof raw?.syncedAt === "string" && raw.syncedAt ? raw.syncedAt : null;
+  const revisitIds = Array.isArray(raw?.revisitQuestionIds) ? raw.revisitQuestionIds.length : 0;
+
+  return {
+    hasSynced: syncedAt !== null,
+    syncedAt,
+    syncedLabel: syncedAt ? formatRelativeTime(syncedAt) : "never",
+    questionbankCompleted: Math.max(0, Math.floor(toFiniteNumber(raw?.questionbankCompleted))),
+    quizCompleted: Math.max(0, Math.floor(toFiniteNumber(raw?.quizCompleted))),
+    revisitCount: Math.max(0, Math.floor(toFiniteNumber(raw?.revisitCount)), revisitIds)
+  };
+}
+
 window.RVPopupState = {
   RV_STORAGE_KEY,
   RV_DISABLED_KEY,
@@ -460,6 +497,7 @@ window.RVPopupState = {
   escapeHtml,
   formatTime,
   formatDate,
+  formatRelativeTime,
   normalizeState,
   loadState,
   loadDisabled,
@@ -492,5 +530,6 @@ window.RVPopupState = {
   getPracticeNextKey,
   getAchievementCatalog,
   getUnlockedAchievementMap,
-  getFocusMilestones
+  getFocusMilestones,
+  getRvSync
 };

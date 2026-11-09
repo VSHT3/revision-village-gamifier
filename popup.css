@@ -1152,6 +1152,64 @@ button.stat {
   font-size: 11px;
 }
 
+/* ----------------------------------------------------------- rv sync ---- */
+
+.rv-sync {
+  display: grid;
+  gap: 10px;
+  padding: 11px 12px;
+  border-radius: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.rv-sync--empty {
+  opacity: 0.82;
+}
+
+.rv-sync__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.rv-sync__head .label {
+  margin-bottom: 0;
+}
+
+.rv-sync__time {
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.rv-sync__metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.rv-sync__metric {
+  display: grid;
+  gap: 3px;
+}
+
+.rv-sync__metric strong {
+  font-size: 18px;
+  line-height: 1;
+  letter-spacing: -0.03em;
+}
+
+.rv-sync__metric span {
+  color: var(--muted);
+  font-size: 11px;
+}
+
+.rv-sync .status {
+  margin: 0;
+}
+
 /* ------------------------------------------------------------ skills ---- */
 
 .skill-group {

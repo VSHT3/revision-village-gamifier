@@ -10,6 +10,7 @@ import {
   reduce,
   totalXpForLevel
 } from "../../src/core/index.js";
+import { REVISIT_ID_CAP } from "../../src/core/schema.js";
 
 const PAGE = "/ib-math/analysis-and-approaches-hl/questionbank/number-algebra/proofs";
 const AT = (y, m, d, h = 12) => new Date(y, m - 1, d, h, 0, 0).getTime();
@@ -448,4 +449,341 @@ test("migration never overwrites an existing v2 record", () => {
   assert.equal(state.questions[`rv:${uuid}`].xp, 94);
   assert.equal(state.questions[`rv:${uuid}`].difficultyValue, 75);
   assert.equal(state.questions[`rv:${uuid}`].rated, false);
+});
+
+// --- rvSync (RV account import) ------------------------------------------------
+
+const SYNCED_AT = "2026-11-09T10:00:00.000Z";
+
+const RV_SUBJECTS = {
+  s1: {
+    name: "Mathematics: Analysis & Approaches HL",
+    shortName: "AA HL",
+    slug: "analysis-and-approaches-hl",
+    groupSlug: "ib-math"
+  }
+};
+
+function rvSubtopics(extra = {}) {
+  return {
+    st1: {
+      name: "Proofs",
+      slug: "proofs",
+      topicId: "t1",
+      topicName: "Number & Algebra",
+      subjectId: "s1",
+      progressPercentage: null,
+      ...extra
+    }
+  };
+}
+
+function rvCompleted(ids, at = "2026-11-08T09:00:00.000Z") {
+  return ids.map((questionId) => ({
+    questionId,
+    subjectId: "s1",
+    topicId: "t1",
+    subtopicId: "st1",
+    completedAt: at
+  }));
+}
+
+function syncEvent(overrides = {}) {
+  return {
+    type: "rvSync",
+    syncedAt: SYNCED_AT,
+    subjects: RV_SUBJECTS,
+    subtopics: rvSubtopics(),
+    completed: rvCompleted(["q1", "q2"]),
+    quizCompleted: 7,
+    revisitQuestionIds: ["q2"],
+    ...overrides
+  };
+}
+
+const SKILL_KEY = "ib-math/analysis-and-approaches-hl/proofs";
+
+test("rvSync imports questions without XP, daily buckets or streaks", () => {
+  const now = AT(2026, 11, 9);
+  const result = reduce(null, syncEvent(), now);
+  const state = result.state;
+
+  assert.deepEqual(result.effects.sync, {
+    imported: 2,
+    totalCompleted: 2,
+    quizCompleted: 7,
+    revisitCount: 1
+  });
+  assert.equal(result.effects.xp, 0);
+
+  assert.deepEqual(Object.keys(state.questions).sort(), ["rv:q1", "rv:q2"]);
+  assert.deepEqual(state.questions["rv:q1"], {
+    ref: null,
+    pageKey: "/ib-math/analysis-and-approaches-hl/questionbank/proofs",
+    subjectSlug: "ib-math/analysis-and-approaches-hl",
+    subtopicId: "st1",
+    skillKey: SKILL_KEY,
+    difficultyLevel: null,
+    difficultyValue: null,
+    maximumMark: null,
+    calculatorAllowed: null,
+    completedAt: "2026-11-08T09:00:00.000Z",
+    rated: true,
+    imported: true,
+    understood: null,
+    firstTry: null,
+    xp: 0
+  });
+
+  // No XP, no daily activity, no streak movement.
+  assert.equal(state.progression.totalXp, 0);
+  assert.equal(state.progression.level, 1);
+  assert.deepEqual(state.daily, {});
+  assert.deepEqual(state.streak, { currentStreak: 0, lastStreakDate: null, longestStreak: 0 });
+  assert.deepEqual(state.questionStreak, { current: 0, best: 0, protectedAt: null });
+  assert.equal(state.economy.braincells, 0);
+
+  assert.deepEqual(state.rvSync, {
+    syncedAt: SYNCED_AT,
+    questionbankCompleted: 2,
+    quizCompleted: 7,
+    revisitCount: 1,
+    revisitQuestionIds: ["q2"]
+  });
+
+  const skill = state.skills[SKILL_KEY];
+  assert.equal(skill.completed, 2);
+  assert.equal(skill.total, null);
+  assert.equal(skill.xp, 0);
+  assert.equal(skill.subjectSlug, "ib-math/analysis-and-approaches-hl");
+  assert.equal(skill.subjectName, "AA HL");
+  assert.equal(skill.topicName, "Number & Algebra");
+  assert.equal(skill.subtopicName, "Proofs");
+  assert.equal(skill.lastPracticedAt, "2026-11-08T09:00:00.000Z");
+});
+
+test("rvSync uses the topic slug in the page key when it is known", () => {
+  const now = AT(2026, 11, 9);
+  const event = syncEvent({ subtopics: rvSubtopics({ topicSlug: "number-algebra" }) });
+  const state = reduce(null, event, now).state;
+  assert.equal(state.questions["rv:q1"].pageKey, PAGE);
+});
+
+test("rvSync is idempotent", () => {
+  const now = AT(2026, 11, 9);
+  const first = reduce(null, syncEvent(), now);
+  const second = reduce(first.state, syncEvent(), now);
+
+  assert.deepEqual(second.state, first.state);
+  assert.equal(second.effects.sync.imported, 0);
+  assert.equal(second.effects.sync.totalCompleted, 2);
+  assert.deepEqual(second.effects.achievements, []);
+  assert.equal(second.effects.xp, 0);
+  assert.equal(second.state.skills[SKILL_KEY].completed, 2);
+});
+
+test("rvSync leaves a locally completed record alone", () => {
+  const now = AT(2026, 11, 9);
+  const local = reduce(null, questionEvent("rv:q1"), now);
+  const before = local.state.questions["rv:q1"];
+  assert.ok(before.xp > 0);
+
+  const synced = reduce(local.state, syncEvent(), now);
+  assert.deepEqual(synced.state.questions["rv:q1"], before);
+  assert.equal(synced.state.questions["rv:q2"].imported, true);
+  assert.equal(synced.effects.sync.imported, 1);
+  assert.equal(synced.effects.sync.totalCompleted, 2);
+  // The locally earned XP and daily bucket survive the import untouched.
+  assert.equal(synced.state.progression.totalXp, local.state.progression.totalXp);
+  assert.deepEqual(synced.state.daily, local.state.daily);
+  assert.deepEqual(synced.state.streak, local.state.streak);
+});
+
+test("rvSync raises skill completion to the RV count and derives the total", () => {
+  const now = AT(2026, 11, 9);
+  const seeded = normalizeState({
+    version: 2,
+    skills: { [SKILL_KEY]: { completed: 5, total: null, xp: 120, lastPracticedAt: "2026-11-01T08:00:00.000Z" } }
+  });
+
+  // RV reports fewer completions than the local count: keep the local maximum.
+  const lower = reduce(seeded, syncEvent(), now);
+  assert.equal(lower.state.skills[SKILL_KEY].completed, 5);
+  assert.equal(lower.state.skills[SKILL_KEY].xp, 120);
+  assert.equal(lower.state.skills[SKILL_KEY].lastPracticedAt, "2026-11-08T09:00:00.000Z");
+
+  // progress_percentage is a 0-1 fraction: 2 completed at 0.25 => 8 questions.
+  const derived = reduce(null, syncEvent({ subtopics: rvSubtopics({ progressPercentage: 0.25 }) }), now);
+  assert.equal(derived.state.skills[SKILL_KEY].total, 8);
+  assert.equal(derived.state.skills[SKILL_KEY].totalSource, "rv-progress");
+  assert.equal(derived.state.skills[SKILL_KEY].completed, 2);
+
+  // The live reading for 1 of 16: 0.06 => 17 (never below the completed count).
+  const single = reduce(
+    null,
+    syncEvent({ completed: rvCompleted(["q1"]), subtopics: rvSubtopics({ progressPercentage: 0.06 }) }),
+    now
+  );
+  assert.equal(single.state.skills[SKILL_KEY].total, 17);
+
+  // A value above 1 is read as a 0-100 percentage instead.
+  const asPercent = reduce(null, syncEvent({ subtopics: rvSubtopics({ progressPercentage: 25 }) }), now);
+  assert.equal(asPercent.state.skills[SKILL_KEY].total, 8);
+
+  // 0 / missing / negative readings derive nothing at all.
+  for (const percentage of [0, null, -5, "nope"]) {
+    const none = reduce(null, syncEvent({ subtopics: rvSubtopics({ progressPercentage: percentage }) }), now);
+    assert.equal(none.state.skills[SKILL_KEY].total, null, `pct ${percentage}`);
+    assert.equal(none.state.skills[SKILL_KEY].totalSource, null, `pct ${percentage}`);
+  }
+});
+
+test("rvSync never overwrites a page-sourced total but repairs legacy ones", () => {
+  const now = AT(2026, 11, 9);
+  const page = reduce(
+    null,
+    {
+      type: "pageProgress",
+      pageKey: PAGE,
+      completed: 1,
+      total: 16,
+      skill: { key: SKILL_KEY, subjectSlug: "ib-math/analysis-and-approaches-hl", total: 16 }
+    },
+    now
+  );
+  assert.equal(page.state.skills[SKILL_KEY].total, 16);
+  assert.equal(page.state.skills[SKILL_KEY].totalSource, "page");
+
+  // A real page count survives any RV estimate, good or bad.
+  const synced = reduce(page.state, syncEvent({ subtopics: rvSubtopics({ progressPercentage: 0.25 }) }), now);
+  assert.equal(synced.state.skills[SKILL_KEY].total, 16);
+  assert.equal(synced.state.skills[SKILL_KEY].totalSource, "page");
+
+  const stillPage = reduce(page.state, syncEvent(), now);
+  assert.equal(stillPage.state.skills[SKILL_KEY].total, 16);
+  assert.equal(stillPage.state.skills[SKILL_KEY].totalSource, "page");
+
+  // A bogus total written before provenance existed (totalSource null) is repaired.
+  const bogus = normalizeState({
+    version: 2,
+    skills: { [SKILL_KEY]: { completed: 2, total: 6190 } }
+  });
+  assert.equal(bogus.skills[SKILL_KEY].totalSource, null);
+
+  const repaired = reduce(bogus, syncEvent({ subtopics: rvSubtopics({ progressPercentage: 0.25 }) }), now);
+  assert.equal(repaired.state.skills[SKILL_KEY].total, 8);
+  assert.equal(repaired.state.skills[SKILL_KEY].totalSource, "rv-progress");
+
+  // With no usable reading the bogus total is cleared rather than kept.
+  const cleared = reduce(bogus, syncEvent(), now);
+  assert.equal(cleared.state.skills[SKILL_KEY].total, null);
+  assert.equal(cleared.state.skills[SKILL_KEY].totalSource, null);
+});
+
+test("pageProgress adopts the page's tick count as the skill completion floor", () => {
+  const now = AT(2026, 11, 9);
+  const progressEvent = (completed) => ({
+    type: "pageProgress",
+    pageKey: PAGE,
+    completed,
+    total: 30,
+    skill: { key: SKILL_KEY, subjectSlug: "ib-math/analysis-and-approaches-hl", total: 30 }
+  });
+
+  // Server-side completions RV cannot attribute to a subtopic still count here.
+  const seen = reduce(null, progressEvent(2), now);
+  const skill = seen.state.skills[SKILL_KEY];
+  assert.equal(skill.completed, 2);
+  assert.equal(skill.total, 30);
+  assert.equal(skill.totalSource, "page");
+  // Counting only: no question records, no XP, no daily bucket, no streaks.
+  assert.deepEqual(seen.state.questions, {});
+  assert.equal(seen.effects.xp, 0);
+  assert.equal(skill.xp, 0);
+  assert.deepEqual(seen.state.daily, {});
+  assert.deepEqual(seen.state.streak, { currentStreak: 0, lastStreakDate: null, longestStreak: 0 });
+  assert.deepEqual(seen.state.questionStreak, { current: 0, best: 0, protectedAt: null });
+
+  // It is a floor, never a decrease (a stale/partial page render cannot undo progress).
+  const lower = reduce(seen.state, progressEvent(0), now);
+  assert.equal(lower.state.skills[SKILL_KEY].completed, 2);
+
+  const higher = reduce(lower.state, progressEvent(5), now);
+  assert.equal(higher.state.skills[SKILL_KEY].completed, 5);
+
+  // A later sync that knows fewer rows does not lower it either.
+  const synced = reduce(higher.state, syncEvent(), now);
+  assert.equal(synced.state.skills[SKILL_KEY].completed, 5);
+  // The sync's catalogue names win for an existing skill.
+  assert.equal(synced.state.skills[SKILL_KEY].subjectName, "AA HL");
+  assert.equal(synced.state.skills[SKILL_KEY].topicName, "Number & Algebra");
+  assert.equal(synced.state.skills[SKILL_KEY].subtopicName, "Proofs");
+});
+
+test("rvSync imports unlock question-count achievements", () => {
+  const now = AT(2026, 11, 9);
+  const ids = Array.from({ length: 10 }, (_, i) => `imported-${i}`);
+  const result = reduce(null, syncEvent({ completed: rvCompleted(ids) }), now);
+  const unlocked = result.effects.achievements.map((entry) => entry.id);
+  assert.ok(unlocked.includes("questions-1"), `expected questions-1, got ${unlocked.join(",")}`);
+  assert.ok(unlocked.includes("questions-10"), `expected questions-10, got ${unlocked.join(",")}`);
+  assert.equal(result.effects.xp, 0);
+  assert.equal(result.state.rvSync.questionbankCompleted, 10);
+});
+
+test("rvSync skips malformed rows and never throws", () => {
+  const now = AT(2026, 11, 9);
+  const event = syncEvent({
+    subjects: null,
+    subtopics: "nope",
+    completed: [
+      null,
+      "nope",
+      42,
+      { subtopicId: "st1" },
+      { questionId: "" },
+      { questionId: "q9", subtopicId: "missing", completedAt: "not-a-date" },
+      { questionId: "q9", subtopicId: "missing" }
+    ],
+    quizCompleted: "12",
+    revisitQuestionIds: [null, 7, "", "q9", "q9"]
+  });
+  const result = reduce(null, event, now);
+
+  assert.deepEqual(Object.keys(result.state.questions), ["rv:q9"]);
+  const record = result.state.questions["rv:q9"];
+  assert.equal(record.pageKey, null);
+  assert.equal(record.subjectSlug, null);
+  assert.equal(record.skillKey, null);
+  assert.equal(record.completedAt, null);
+  assert.equal(record.imported, true);
+  assert.equal(record.xp, 0);
+  assert.deepEqual(result.state.skills, {});
+  assert.deepEqual(result.effects.sync, {
+    imported: 1,
+    totalCompleted: 1,
+    quizCompleted: 12,
+    revisitCount: 1
+  });
+  assert.deepEqual(result.state.rvSync.revisitQuestionIds, ["q9"]);
+
+  // A completely empty payload is still a valid sync.
+  const empty = reduce(null, { type: "rvSync" }, now);
+  assert.deepEqual(empty.effects.sync, { imported: 0, totalCompleted: 0, quizCompleted: 0, revisitCount: 0 });
+  assert.equal(empty.state.rvSync.syncedAt, new Date(now).toISOString());
+});
+
+test("rvSync caps the stored revisit list at 2000 ids", () => {
+  const now = AT(2026, 11, 9);
+  const ids = Array.from({ length: 2500 }, (_, i) => `revisit-${i}`);
+  const result = reduce(null, syncEvent({ revisitQuestionIds: ids }), now);
+  assert.equal(result.state.rvSync.revisitQuestionIds.length, REVISIT_ID_CAP);
+  assert.equal(result.state.rvSync.revisitQuestionIds[0], "revisit-0");
+  assert.equal(result.state.rvSync.revisitCount, 2500);
+  assert.equal(result.effects.sync.revisitCount, 2500);
+
+  // Normalizing the stored state keeps the cap and the truthful count.
+  const round = normalizeState(result.state);
+  assert.equal(round.rvSync.revisitQuestionIds.length, REVISIT_ID_CAP);
+  assert.equal(round.rvSync.revisitCount, 2500);
 });

@@ -1,11 +1,15 @@
 import { RV_DISABLED_KEY } from "../core/constants.js";
 import { SESSION_DISABLED_KEY } from "./constants.js";
-import { dispatch, openSessionPort, readDisabledFlag } from "./messaging.js";
+import { dispatch, openSessionPort, readDisabledFlag, readState } from "./messaging.js";
 import { getPageKey } from "./rv-page.js";
+import { collectSyncPayload, readAccessToken } from "./rv-api.js";
 import { isRevisionVillagePage } from "./utils/url.js";
 import { createQuestionTracker } from "./tracking/questions.js";
 import { createTimeTracker } from "./tracking/time.js";
 import * as ui from "./ui/index.js";
+
+const SYNC_MIN_INTERVAL_MS = 10 * 60 * 1000;
+let syncing = false;
 
 let starting = false;
 let instance = null;
@@ -45,6 +49,32 @@ async function send(event) {
     }
   }
   return response;
+}
+
+// Pulls the account's own Revision Village history (docs/rv-api.md) and hands it to the
+// background as one `rvSync` event. Never blocks tracking, never throws, never logs a
+// token: a failure is a single console.info line and the next page visit tries again.
+async function runSync({ force = false } = {}) {
+  if (syncing) return null;
+  syncing = true;
+  try {
+    if (!readAccessToken()) return null;
+    if (!force) {
+      const state = await readState();
+      const lastSyncedAt = Date.parse(state?.rvSync?.syncedAt ?? "");
+      if (Number.isFinite(lastSyncedAt) && Date.now() - lastSyncedAt < SYNC_MIN_INTERVAL_MS) {
+        return null;
+      }
+    }
+    const event = await collectSyncPayload();
+    if (!event) return null;
+    return await send(event);
+  } catch (error) {
+    console.info("RV Gamifier: Revision Village sync skipped", error?.kind || error?.message || "failed");
+    return null;
+  } finally {
+    syncing = false;
+  }
 }
 
 function startTracking() {
@@ -144,6 +174,11 @@ function startTracking() {
 
   return (async () => {
     const response = await send({ type: "visit", pageKey: currentPageKey });
+    // Account sync runs detached: tracking must never wait on the RV API. This is the
+    // initial visit only, so a BFCache restore (pageshow) never triggers a sync.
+    if (!tornDown) {
+      runSync().catch(() => {});
+    }
     if (tornDown || !response?.ok || welcomeShown) return;
     welcomeShown = true;
     try {
@@ -175,6 +210,9 @@ async function initialize() {
     starting = false;
   }
 }
+
+// Debug handle: forces a sync regardless of the 10-minute cooldown.
+window.__rvGamifierSyncNow = () => runSync({ force: true });
 
 try {
   chrome.storage.onChanged.addListener((changes, areaName) => {

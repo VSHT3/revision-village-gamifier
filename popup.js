@@ -78,7 +78,8 @@ function patchMainView(nextState) {
     getQuestionStreakShields,
     getLevelInfo,
     getDailyProgress,
-    getFocusMilestones
+    getFocusMilestones,
+    getRvSync
   } = window.RVPopupState;
 
   const levelInfo = getLevelInfo(nextState);
@@ -154,6 +155,21 @@ function patchMainView(nextState) {
       ? `${levelInfo.levelsToNextRank} level${levelInfo.levelsToNextRank === 1 ? "" : "s"} to ${levelInfo.rank.nextName}`
       : "Top rank reached"
   );
+
+  // The sync tile swaps between an empty state and the metrics grid, so a
+  // changed sync status needs the full re-render instead of a text patch.
+  const rvSync = getRvSync(nextState);
+  const syncTile = document.getElementById("rv-sync-tile");
+  if (syncTile) {
+    const hasMetrics = Boolean(document.getElementById("rv-sync-metrics"));
+    if (hasMetrics !== rvSync.hasSynced) return false;
+    setText("rv-sync-time", rvSync.hasSynced ? `synced ${rvSync.syncedLabel}` : "not synced");
+    if (rvSync.hasSynced) {
+      setText("rv-sync-questionbank", String(rvSync.questionbankCompleted));
+      setText("rv-sync-quiz", String(rvSync.quizCompleted));
+      setText("rv-sync-revisit", String(rvSync.revisitCount));
+    }
+  }
 
   updateSyncPill();
   return true;

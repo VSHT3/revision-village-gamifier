@@ -63,12 +63,36 @@ function parseRoute(pageKey) {
   const subjectSegment = segments[1] ?? null;
   return {
     subjectGroup,
+    subjectSegment,
     // URL fallback only: `/ib-physics/hl` and `/ib-chemistry/hl` must not collide.
     subjectSlug: subjectGroup && subjectSegment ? `${subjectGroup}/${subjectSegment}` : subjectGroup,
     section: segments[2] ?? null,
     topicSlug: segments.length >= 5 ? segments[3] : null,
     subtopicSlug: segments.length >= 4 ? segments[segments.length - 1] : null
   };
+}
+
+// Mirrors `composeShortName` in rv-api.js so a skill keeps the same display name whether
+// it was created from a visited page or from the account sync: group label + qualifier
+// ("Biology SL", "Math AA HL"). The page has no group short_name, so it comes from the
+// route slug: `ib-biology` → "Biology", `ib-math` → "Math".
+function groupLabel(groupSlug) {
+  if (!groupSlug) return null;
+  const base = String(groupSlug).replace(/^ib-/i, "");
+  if (!base) return null;
+  if (base.toLowerCase() === "math") return "Math";
+  return prettifySlug(base);
+}
+
+function composeSubjectDisplayName(groupSlug, shortName) {
+  const short = typeof shortName === "string" && shortName.trim() ? shortName.trim() : null;
+  const prefix = groupLabel(groupSlug);
+  if (!short) return prefix;
+  if (!prefix) return short;
+  const normalized = short.toLowerCase();
+  const normalizedPrefix = prefix.toLowerCase();
+  if (normalized === normalizedPrefix || normalized.startsWith(`${normalizedPrefix} `)) return short;
+  return `${prefix} ${short}`;
 }
 
 function findSubtopicTotal(subjectTree, subtopicId, subtopicSlug) {
@@ -117,7 +141,13 @@ function buildContext(pageKey) {
   const route = parseRoute(pageKey);
   const context = {
     pageKey,
-    subject: { slug: route.subjectSlug, name: prettifySlug(route.subjectGroup), shortName: null },
+    subject: {
+      slug: route.subjectSlug,
+      name: prettifySlug(route.subjectGroup),
+      shortName: null,
+      // Skill display name; the route-only fallback uses the subject slug as qualifier.
+      displayName: composeSubjectDisplayName(route.subjectGroup, prettifySlug(route.subjectSegment))
+    },
     topic: { id: null, name: prettifySlug(route.topicSlug) },
     subtopic: {
       id: null,
@@ -141,6 +171,9 @@ function buildContext(pageKey) {
       // an SPA navigation; __NEXT_DATA__ only enriches the display names.
       context.subject.name = subject.name ?? context.subject.name;
       context.subject.shortName = subject.short_name ?? null;
+      context.subject.displayName =
+        composeSubjectDisplayName(route.subjectGroup, context.subject.shortName) ??
+        context.subject.displayName;
     }
     if (inner.topic) {
       context.topic = { id: inner.topic.id ?? null, name: inner.topic.name ?? context.topic.name };
@@ -178,7 +211,7 @@ export function getSkillPayload(context = readPageContext()) {
   return {
     key: context.skillKey,
     subjectSlug: context.subject.slug,
-    subjectName: context.subject.name,
+    subjectName: context.subject.displayName ?? context.subject.name,
     topicName: context.topic.name,
     subtopicName: context.subtopic.name,
     total: context.subtopic.total

@@ -233,6 +233,13 @@
       pageQuestionProgress: {},
       questions: {},
       skills: {},
+      rvSync: {
+        syncedAt: null,
+        questionbankCompleted: 0,
+        quizCompleted: 0,
+        revisitCount: 0,
+        revisitQuestionIds: []
+      },
       levelUpPending: false,
       lastLevelUp: null,
       lastEndedSessionId: null
@@ -283,6 +290,8 @@
       calculatorAllowed: boolOrNull(entry.calculatorAllowed),
       completedAt: isoOrNull(entry.completedAt) ?? isoOrNull(entry.ratedAt),
       rated: entry.rated === true,
+      // Imported from the RV account sync: completed on RV, never XP-bearing here.
+      imported: entry.imported === true,
       understood: boolOrNull(entry.understood),
       firstTry: boolOrNull(entry.firstTry),
       xp: int(entry.xp, 0)
@@ -299,8 +308,32 @@
       completed: int(entry.completed, 0),
       // A missing or non-positive total means "unknown", never "already complete".
       total: total !== null && total > 0 ? total : null,
+      // Where `total` came from: the visited page's real count ("page") beats the
+      // RV progress estimate ("rv-progress"); null is an unknown/legacy total.
+      totalSource: entry.totalSource === "page" || entry.totalSource === "rv-progress" ? entry.totalSource : null,
       xp: int(entry.xp, 0),
       lastPracticedAt: isoOrNull(entry.lastPracticedAt)
+    };
+  }
+  var REVISIT_ID_CAP = 2e3;
+  function normalizeRvSync(raw) {
+    const entry = isPlainObject(raw) ? raw : {};
+    const ids = [];
+    const seen = /* @__PURE__ */ new Set();
+    if (Array.isArray(entry.revisitQuestionIds)) {
+      for (const value of entry.revisitQuestionIds) {
+        const id = strOrNull(value);
+        if (!id || seen.has(id)) continue;
+        seen.add(id);
+        if (ids.length < REVISIT_ID_CAP) ids.push(id);
+      }
+    }
+    return {
+      syncedAt: isoOrNull(entry.syncedAt),
+      questionbankCompleted: int(entry.questionbankCompleted, 0),
+      quizCompleted: int(entry.quizCompleted, 0),
+      revisitCount: Math.max(int(entry.revisitCount, 0), ids.length),
+      revisitQuestionIds: ids
     };
   }
   var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -333,6 +366,7 @@
         calculatorAllowed: null,
         completedAt: isoOrNull(value.ratedAt),
         rated: true,
+        imported: false,
         understood: boolOrNull(value.understood),
         firstTry: boolOrNull(value.firstTry),
         xp: int(value.xp, rating !== null ? Math.round(Math.max(0, rating) * 20) : 0)
@@ -442,6 +476,7 @@
         state.skills[key] = normalizeSkill(value);
       }
     }
+    state.rvSync = normalizeRvSync(source.rvSync);
     state.levelUpPending = source.levelUpPending === true;
     if (isPlainObject(source.lastLevelUp)) {
       const from = int(source.lastLevelUp.from, 0);

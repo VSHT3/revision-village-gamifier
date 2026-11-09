@@ -92,6 +92,34 @@ function levelUpToast(to) {
   });
 }
 
+// One summary toast for a whole account sync. An import can unlock a dozen achievements
+// at once, so individual achievement toasts are suppressed and only counted here.
+function syncToast(effects) {
+  const sync = effects.sync || {};
+  const totalCompleted = Number(sync.totalCompleted) || 0;
+  const revisitCount = Number(sync.revisitCount) || 0;
+  const imported = Number(sync.imported) || 0;
+  const quizCompleted = Number(sync.quizCompleted) || 0;
+  const unlocked = Array.isArray(effects.achievements) ? effects.achievements.length : 0;
+
+  const parts = [`${totalCompleted} question${totalCompleted === 1 ? "" : "s"} completed`];
+  if (revisitCount > 0) parts.push(`${revisitCount} to revisit`);
+  if (unlocked > 0) parts.push(`${unlocked} new achievement${unlocked === 1 ? "" : "s"}`);
+
+  const metrics = [{ label: "Imported", value: String(imported) }];
+  if (quizCompleted > 0) metrics.push({ label: "Quiz", value: String(quizCompleted) });
+  if (revisitCount > 0) metrics.push({ label: "Revisit", value: String(revisitCount) });
+
+  queueToast({
+    eyebrow: "Account sync",
+    title: "Synced with Revision Village",
+    lede: `${parts.join(" · ")}.`,
+    metrics,
+    accent: "teal",
+    autoDismissMs: 5200
+  });
+}
+
 // Renders everything a reducer result asks for. Must never throw: a UI failure
 // may not break the caller's persistence/bookkeeping path.
 export function presentEffects(effects, state) {
@@ -106,6 +134,14 @@ export function presentEffects(effects, state) {
 }
 
 function renderEffects(effects, state) {
+  // A sync reports its own summary; per-achievement toasts would bury the page.
+  if (effects.sync) {
+    try {
+      syncToast(effects);
+    } catch { /* toast rendering is best-effort */ }
+    return;
+  }
+
   try {
     const achievements = Array.isArray(effects.achievements) ? effects.achievements : [];
     for (const achievement of achievements) {

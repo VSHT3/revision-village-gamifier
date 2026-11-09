@@ -6,6 +6,7 @@
   };
 
   // src/core/constants.js
+  var RV_STORAGE_KEY = "rv_gamifier_state";
   var RV_DISABLED_KEY = "rv_gamifier_disabled";
   var MAX_LEVEL = 50;
   var MAX_TIME_DELTA_MS = 6e4;
@@ -55,6 +56,16 @@
       }
       console.warn("RV Gamifier: dispatch failed", event?.type, error);
       return { ok: false, error: String(error?.message ?? error) };
+    }
+  }
+  async function readState() {
+    try {
+      const result = await chrome.storage.local.get(RV_STORAGE_KEY);
+      return result?.[RV_STORAGE_KEY] ?? null;
+    } catch (error) {
+      if (isInvalidatedError(error)) stopTrackingOnContextLoss();
+      else console.warn("RV Gamifier: state read failed", error);
+      return null;
     }
   }
   async function readDisabledFlag() {
@@ -225,12 +236,30 @@
     const subjectSegment = segments[1] ?? null;
     return {
       subjectGroup,
+      subjectSegment,
       // URL fallback only: `/ib-physics/hl` and `/ib-chemistry/hl` must not collide.
       subjectSlug: subjectGroup && subjectSegment ? `${subjectGroup}/${subjectSegment}` : subjectGroup,
       section: segments[2] ?? null,
       topicSlug: segments.length >= 5 ? segments[3] : null,
       subtopicSlug: segments.length >= 4 ? segments[segments.length - 1] : null
     };
+  }
+  function groupLabel(groupSlug) {
+    if (!groupSlug) return null;
+    const base = String(groupSlug).replace(/^ib-/i, "");
+    if (!base) return null;
+    if (base.toLowerCase() === "math") return "Math";
+    return prettifySlug(base);
+  }
+  function composeSubjectDisplayName(groupSlug, shortName) {
+    const short = typeof shortName === "string" && shortName.trim() ? shortName.trim() : null;
+    const prefix = groupLabel(groupSlug);
+    if (!short) return prefix;
+    if (!prefix) return short;
+    const normalized = short.toLowerCase();
+    const normalizedPrefix = prefix.toLowerCase();
+    if (normalized === normalizedPrefix || normalized.startsWith(`${normalizedPrefix} `)) return short;
+    return `${prefix} ${short}`;
   }
   function findSubtopicTotal(subjectTree, subtopicId, subtopicSlug) {
     const topics = Array.isArray(subjectTree?.topics) ? subjectTree.topics : [];
@@ -268,7 +297,13 @@
     const route = parseRoute(pageKey);
     const context = {
       pageKey,
-      subject: { slug: route.subjectSlug, name: prettifySlug(route.subjectGroup), shortName: null },
+      subject: {
+        slug: route.subjectSlug,
+        name: prettifySlug(route.subjectGroup),
+        shortName: null,
+        // Skill display name; the route-only fallback uses the subject slug as qualifier.
+        displayName: composeSubjectDisplayName(route.subjectGroup, prettifySlug(route.subjectSegment))
+      },
       topic: { id: null, name: prettifySlug(route.topicSlug) },
       subtopic: {
         id: null,
@@ -288,6 +323,7 @@
       if (subject) {
         context.subject.name = subject.name ?? context.subject.name;
         context.subject.shortName = subject.short_name ?? null;
+        context.subject.displayName = composeSubjectDisplayName(route.subjectGroup, context.subject.shortName) ?? context.subject.displayName;
       }
       if (inner.topic) {
         context.topic = { id: inner.topic.id ?? null, name: inner.topic.name ?? context.topic.name };
@@ -316,7 +352,7 @@
     return {
       key: context.skillKey,
       subjectSlug: context.subject.slug,
-      subjectName: context.subject.name,
+      subjectName: context.subject.displayName ?? context.subject.name,
       topicName: context.topic.name,
       subtopicName: context.subtopic.name,
       total: context.subtopic.total
@@ -347,12 +383,12 @@
     if (!card) return meta;
     const nodes = [...card.querySelectorAll("p, span")].slice(0, 60);
     for (const node of nodes) {
-      const text = (node.textContent ?? "").trim().toLowerCase();
-      if (!text || text.length > 20) continue;
-      if (meta.difficultyLevel === null && DIFFICULTY_WORDS.has(text)) meta.difficultyLevel = text;
+      const text2 = (node.textContent ?? "").trim().toLowerCase();
+      if (!text2 || text2.length > 20) continue;
+      if (meta.difficultyLevel === null && DIFFICULTY_WORDS.has(text2)) meta.difficultyLevel = text2;
       if (meta.calculatorAllowed === null) {
-        if (text === "no calculator") meta.calculatorAllowed = false;
-        else if (text === "calculator") meta.calculatorAllowed = true;
+        if (text2 === "no calculator") meta.calculatorAllowed = false;
+        else if (text2 === "calculator") meta.calculatorAllowed = true;
       }
     }
     return meta;
@@ -375,6 +411,265 @@
     };
   }
 
+  // src/content/rv-api.js
+  var API_ORIGIN = "https://api.revisionvillage.com";
+  var REQUEST_TIMEOUT_MS = 15e3;
+  var PAGE_SIZE = 99;
+  var ID_CHUNK = 100;
+  var MAX_PAGES = 300;
+  var COOKIE_PREFIX = "CognitoIdentityServiceProvider.";
+  var RvApiError = class extends Error {
+    // kind: "unauthorized" | "timeout" | "network" | "http" | "parse" | "no-token"
+    constructor(kind, message) {
+      super(message);
+      this.name = "RvApiError";
+      this.kind = kind;
+    }
+  };
+  function parseCookies() {
+    const raw = typeof document !== "undefined" ? document.cookie : "";
+    const out = /* @__PURE__ */ new Map();
+    if (!raw) return out;
+    for (const part of raw.split(";")) {
+      const eq = part.indexOf("=");
+      if (eq < 1) continue;
+      const name = part.slice(0, eq).trim();
+      let value = part.slice(eq + 1).trim();
+      if (!name || !value) continue;
+      try {
+        value = decodeURIComponent(value);
+      } catch (error) {
+      }
+      out.set(name, value);
+    }
+    return out;
+  }
+  function readAccessToken() {
+    const cookies = parseCookies();
+    const candidates = [];
+    for (const [name, value] of cookies) {
+      if (!name.startsWith(COOKIE_PREFIX) || !name.endsWith(".accessToken")) continue;
+      const middle = name.slice(COOKIE_PREFIX.length, -".accessToken".length);
+      const dot = middle.indexOf(".");
+      if (dot < 1) continue;
+      const clientId = middle.slice(0, dot);
+      const loginId = middle.slice(dot + 1);
+      if (!clientId || !loginId || !value) continue;
+      const lastAuthUser = cookies.get(`${COOKIE_PREFIX}${clientId}.LastAuthUser`) || null;
+      candidates.push({ token: value, current: lastAuthUser != null && lastAuthUser === loginId });
+    }
+    if (!candidates.length) return null;
+    const preferred = candidates.find((entry) => entry.current) || candidates[0];
+    return preferred.token || null;
+  }
+  async function apiPost(path, body) {
+    const token = readAccessToken();
+    if (!token) throw new RvApiError("no-token", "not signed in to Revision Village");
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    let response;
+    try {
+      response = await fetch(`${API_ORIGIN}${path}`, {
+        method: "POST",
+        credentials: "omit",
+        headers: {
+          "content-type": "application/json",
+          accept: "application/json",
+          authorization: `Bearer ${token}`
+        },
+        body: JSON.stringify(body ?? {}),
+        signal: controller.signal
+      });
+    } catch (error) {
+      if (controller.signal.aborted) throw new RvApiError("timeout", `${path} timed out`);
+      throw new RvApiError("network", `${path} unreachable`);
+    } finally {
+      clearTimeout(timer);
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new RvApiError("unauthorized", `${path} rejected the session`);
+    }
+    if (!response.ok) {
+      throw new RvApiError("http", `${path} answered ${response.status}`);
+    }
+    try {
+      return await response.json();
+    } catch (error) {
+      throw new RvApiError("parse", `${path} returned invalid JSON`);
+    }
+  }
+  async function searchAll(path, filter) {
+    const rows = [];
+    for (let page = 1; page <= MAX_PAGES; page += 1) {
+      const payload = await apiPost(path, { filter, pagination: { page, per_page: PAGE_SIZE } });
+      const data = Array.isArray(payload?.data) ? payload.data : [];
+      rows.push(...data);
+      if (data.length < PAGE_SIZE) break;
+      const total = Number(payload?.pagination?.total);
+      if (Number.isFinite(total) && rows.length >= total) break;
+    }
+    return rows;
+  }
+  function chunk(list, size) {
+    const out = [];
+    for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size));
+    return out;
+  }
+  function text(value) {
+    return typeof value === "string" && value.trim() ? value.trim() : null;
+  }
+  function isoOrNull(value) {
+    if (typeof value !== "string" || !value) return null;
+    const ms = Date.parse(value);
+    if (!Number.isFinite(ms)) return null;
+    return new Date(ms).toISOString();
+  }
+  function composeShortName(group, subject) {
+    const short = text(subject?.short_name);
+    const full = text(subject?.name);
+    const prefix = text(group?.shortName) || text(group?.name);
+    if (!short) return full;
+    if (!prefix) return full || short;
+    const normalized = short.toLowerCase();
+    const normalizedPrefix = prefix.toLowerCase();
+    if (normalized === normalizedPrefix || normalized.startsWith(`${normalizedPrefix} `)) return short;
+    return `${prefix} ${short}`;
+  }
+  async function fetchProgressPercentages(entities) {
+    const byEntity = /* @__PURE__ */ new Map();
+    for (const batch of chunk(entities, ID_CHUNK)) {
+      let rows;
+      try {
+        rows = await apiPost("/users/v1/progress/entities", { entities: batch });
+      } catch (error) {
+        if (error instanceof RvApiError && error.kind === "unauthorized") throw error;
+        return byEntity;
+      }
+      if (!Array.isArray(rows)) continue;
+      for (const row of rows) {
+        const id = text(row?.entity_id);
+        const value = Number(row?.progress_percentage);
+        if (id && Number.isFinite(value)) byEntity.set(id, value);
+      }
+    }
+    return byEntity;
+  }
+  async function collectSyncPayload() {
+    if (!readAccessToken()) return null;
+    const completedRows = await searchAll("/users/v1/questionbank/question_state/search", {
+      withStatuses: ["complete"]
+    });
+    const completed = [];
+    const subjectIds = /* @__PURE__ */ new Set();
+    const subtopicSubject = /* @__PURE__ */ new Map();
+    for (const row of completedRows) {
+      const questionId = text(row?.question_id);
+      if (!questionId) continue;
+      const subjectId = text(row?.subject_id);
+      const topicId = text(row?.topic_id);
+      const subtopicId = text(row?.subtopic_id);
+      completed.push({
+        questionId,
+        subjectId,
+        topicId,
+        subtopicId,
+        completedAt: isoOrNull(row?.updated_at) || isoOrNull(row?.created_at)
+      });
+      if (subjectId) subjectIds.add(subjectId);
+      if (subtopicId && subjectId && !subtopicSubject.has(subtopicId)) {
+        subtopicSubject.set(subtopicId, subjectId);
+      }
+    }
+    const quizRows = await searchAll("/users/v1/quiz/question_state/search", {});
+    const quizCompleted = quizRows.reduce(
+      (count, row) => row?.status === "complete" ? count + 1 : count,
+      0
+    );
+    const flagRows = await searchAll("/users/v1/question_flag/search", { withFlagTypes: ["revisit"] });
+    const revisitSet = /* @__PURE__ */ new Set();
+    for (const row of flagRows) {
+      const questionId = text(row?.question_id);
+      if (questionId) revisitSet.add(questionId);
+    }
+    const [subjectRows, groupRows] = await Promise.all([
+      searchAll("/content/v1/subjects/search", {}),
+      searchAll("/content/v1/subject_groups/search", {})
+    ]);
+    const groupById = /* @__PURE__ */ new Map();
+    for (const group of groupRows) {
+      const id = text(group?.id);
+      if (!id) continue;
+      groupById.set(id, { slug: text(group?.slug), shortName: text(group?.short_name), name: text(group?.name) });
+    }
+    const subjects = {};
+    const involvedSubjectIds = [];
+    for (const subject of subjectRows) {
+      const id = text(subject?.id);
+      if (!id || !subjectIds.has(id)) continue;
+      involvedSubjectIds.push(id);
+      const group = groupById.get(text(subject?.subject_group_id)) ?? null;
+      subjects[id] = {
+        name: text(subject?.name),
+        shortName: composeShortName(group, subject),
+        slug: text(subject?.slug),
+        groupSlug: group?.slug ?? null
+      };
+    }
+    const topicRows = involvedSubjectIds.length ? await searchAll("/content/v1/topics/search", { withSubjectIds: involvedSubjectIds }) : [];
+    const topics = /* @__PURE__ */ new Map();
+    for (const topic of topicRows) {
+      const id = text(topic?.id);
+      if (!id) continue;
+      topics.set(id, { name: text(topic?.name), slug: text(topic?.slug), subjectId: text(topic?.subject_id) });
+    }
+    const topicIds = [...topics.keys()];
+    const subtopicRows = [];
+    for (const batch of chunk(topicIds, ID_CHUNK)) {
+      subtopicRows.push(...await searchAll("/content/v1/subtopics/search", { withTopicIds: batch }));
+    }
+    const neededSubtopicIds = new Set(subtopicSubject.keys());
+    const subtopicMeta = /* @__PURE__ */ new Map();
+    for (const subtopic of subtopicRows) {
+      const id = text(subtopic?.id);
+      if (!id || !neededSubtopicIds.has(id)) continue;
+      const topicId = text(subtopic?.topic_id);
+      const topic = topicId ? topics.get(topicId) : null;
+      subtopicMeta.set(id, {
+        name: text(subtopic?.name),
+        slug: text(subtopic?.slug),
+        topicId,
+        topicName: topic?.name ?? null,
+        topicSlug: topic?.slug ?? null,
+        subjectId: topic?.subjectId ?? subtopicSubject.get(id) ?? null
+      });
+    }
+    const progressEntities = [];
+    for (const [subtopicId, meta] of subtopicMeta) {
+      const subjectId = meta.subjectId || subtopicSubject.get(subtopicId);
+      if (!subjectId) continue;
+      progressEntities.push({
+        subject_id: subjectId,
+        entity_type: "questionbank_subtopic",
+        entity_id: subtopicId
+      });
+    }
+    const progressById = await fetchProgressPercentages(progressEntities);
+    const subtopics = {};
+    for (const [id, meta] of subtopicMeta) {
+      const percentage = progressById.has(id) ? progressById.get(id) : null;
+      subtopics[id] = { ...meta, progressPercentage: percentage };
+    }
+    return {
+      type: "rvSync",
+      syncedAt: (/* @__PURE__ */ new Date()).toISOString(),
+      subjects,
+      subtopics,
+      completed,
+      quizCompleted,
+      revisitQuestionIds: [...revisitSet]
+    };
+  }
+
   // src/content/tracking/questions.js
   function createQuestionTracker({ send: send2, ui, onPathChange }) {
     let currentPageKey = getPageKey();
@@ -385,7 +680,7 @@
     let lastRunAt = 0;
     let stopped = true;
     let paused = false;
-    let syncing = false;
+    let syncing2 = false;
     let resyncQueued = false;
     let knownCompleted = null;
     let lastProgress = null;
@@ -425,11 +720,11 @@
     }
     async function sync() {
       if (stopped || paused) return;
-      if (syncing) {
+      if (syncing2) {
         resyncQueued = true;
         return;
       }
-      syncing = true;
+      syncing2 = true;
       lastRunAt = Date.now();
       try {
         const questions = collectQuestions(currentPageKey);
@@ -461,7 +756,7 @@
         if (skill) event.skill = skill;
         await send2(event);
       } finally {
-        syncing = false;
+        syncing2 = false;
         if (resyncQueued && !stopped) {
           resyncQueued = false;
           sync().catch(() => {
@@ -469,7 +764,7 @@
         }
       }
     }
-    function runSync() {
+    function runSync2() {
       if (debounceTimer !== null) {
         window.clearTimeout(debounceTimer);
         debounceTimer = null;
@@ -479,11 +774,11 @@
     function scheduleSync() {
       if (stopped || paused) return;
       if (Date.now() - lastRunAt >= QUESTION_SYNC_MAX_WAIT_MS) {
-        runSync();
+        runSync2();
         return;
       }
       if (debounceTimer !== null) window.clearTimeout(debounceTimer);
-      debounceTimer = window.setTimeout(runSync, QUESTION_SYNC_DEBOUNCE_MS);
+      debounceTimer = window.setTimeout(runSync2, QUESTION_SYNC_DEBOUNCE_MS);
     }
     async function checkPathChange() {
       const path = window.location.pathname;
@@ -513,9 +808,9 @@
         attributeFilter: ["data-testid", "data-analytics-attrs"]
       });
       pollTimer = window.setInterval(() => {
-        checkPathChange().then(() => runSync()).catch((error) => console.warn("RV Gamifier: question poll failed", error));
+        checkPathChange().then(() => runSync2()).catch((error) => console.warn("RV Gamifier: question poll failed", error));
       }, QUESTION_POLL_INTERVAL_MS);
-      runSync();
+      runSync2();
     }
     function pause() {
       paused = true;
@@ -527,7 +822,7 @@
     function resume() {
       if (stopped) return;
       paused = false;
-      runSync();
+      runSync2();
     }
     function stop() {
       stopped = true;
@@ -545,7 +840,7 @@
         pollTimer = null;
       }
     }
-    return { start, stop, pause, resume, syncNow: runSync, getPageKey: () => currentPageKey };
+    return { start, stop, pause, resume, syncNow: runSync2, getPageKey: () => currentPageKey };
   }
 
   // src/content/tracking/time.js
@@ -2792,6 +3087,28 @@
       autoDismissMs: 4200
     });
   }
+  function syncToast(effects) {
+    const sync = effects.sync || {};
+    const totalCompleted = Number(sync.totalCompleted) || 0;
+    const revisitCount = Number(sync.revisitCount) || 0;
+    const imported = Number(sync.imported) || 0;
+    const quizCompleted = Number(sync.quizCompleted) || 0;
+    const unlocked = Array.isArray(effects.achievements) ? effects.achievements.length : 0;
+    const parts = [`${totalCompleted} question${totalCompleted === 1 ? "" : "s"} completed`];
+    if (revisitCount > 0) parts.push(`${revisitCount} to revisit`);
+    if (unlocked > 0) parts.push(`${unlocked} new achievement${unlocked === 1 ? "" : "s"}`);
+    const metrics = [{ label: "Imported", value: String(imported) }];
+    if (quizCompleted > 0) metrics.push({ label: "Quiz", value: String(quizCompleted) });
+    if (revisitCount > 0) metrics.push({ label: "Revisit", value: String(revisitCount) });
+    queueToast({
+      eyebrow: "Account sync",
+      title: "Synced with Revision Village",
+      lede: `${parts.join(" \xB7 ")}.`,
+      metrics,
+      accent: "teal",
+      autoDismissMs: 5200
+    });
+  }
   function presentEffects(effects, state) {
     if (!effects) return;
     if (effects.awaitRating) {
@@ -2801,6 +3118,13 @@
     renderEffects(effects, state);
   }
   function renderEffects(effects, state) {
+    if (effects.sync) {
+      try {
+        syncToast(effects);
+      } catch {
+      }
+      return;
+    }
     try {
       const achievements = Array.isArray(effects.achievements) ? effects.achievements : [];
       for (const achievement of achievements) {
@@ -2847,6 +3171,8 @@
   }
 
   // src/content/index.js
+  var SYNC_MIN_INTERVAL_MS = 10 * 60 * 1e3;
+  var syncing = false;
   var starting = false;
   var instance = null;
   var welcomeShown = false;
@@ -2880,6 +3206,28 @@
       }
     }
     return response;
+  }
+  async function runSync({ force = false } = {}) {
+    if (syncing) return null;
+    syncing = true;
+    try {
+      if (!readAccessToken()) return null;
+      if (!force) {
+        const state = await readState();
+        const lastSyncedAt = Date.parse(state?.rvSync?.syncedAt ?? "");
+        if (Number.isFinite(lastSyncedAt) && Date.now() - lastSyncedAt < SYNC_MIN_INTERVAL_MS) {
+          return null;
+        }
+      }
+      const event = await collectSyncPayload();
+      if (!event) return null;
+      return await send(event);
+    } catch (error) {
+      console.info("RV Gamifier: Revision Village sync skipped", error?.kind || error?.message || "failed");
+      return null;
+    } finally {
+      syncing = false;
+    }
   }
   function startTracking() {
     let sessionId = newSessionId();
@@ -2961,6 +3309,10 @@
     questionTracker.start();
     return (async () => {
       const response = await send({ type: "visit", pageKey: currentPageKey });
+      if (!tornDown) {
+        runSync().catch(() => {
+        });
+      }
       if (tornDown || !response?.ok || welcomeShown) return;
       welcomeShown = true;
       try {
@@ -2990,6 +3342,7 @@
       starting = false;
     }
   }
+  window.__rvGamifierSyncNow = () => runSync({ force: true });
   try {
     chrome.storage.onChanged.addListener((changes, areaName) => {
       if (areaName !== "local" || !changes[RV_DISABLED_KEY]) return;

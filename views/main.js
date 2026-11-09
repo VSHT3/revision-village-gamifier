@@ -13,7 +13,8 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
     getQuestionStreakShields,
     getActiveTitle,
     getDailyProgress,
-    getFocusMilestones
+    getFocusMilestones,
+    getRvSync
   } = window.RVPopupState;
 
   const isDisabled = opts?.isDisabled ?? false;
@@ -26,6 +27,7 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
   const qbSeconds = getSectionTime(pageTime, "questionbank");
   const totalQuestions = Object.keys(state?.questions ?? {}).length;
   const focusMilestones = getFocusMilestones(state);
+  const rvSync = getRvSync(state);
 
   const currentProgress = getCurrentPageQuestionProgress(state);
   const questionLabel = currentProgress ? `${currentProgress.completed} / ${currentProgress.total}` : "—";
@@ -150,6 +152,29 @@ window.RVPopupViews.main = function renderMainView(state, opts) {
         <span class="label">Last tracked page</span>
         <strong id="question-progress">${questionLabel}</strong>
         <span class="stat__sub" id="question-page-label">${escapeHtml(questionMeta)}</span>
+      </article>
+
+      <article class="rv-sync${rvSync.hasSynced ? "" : " rv-sync--empty"}" id="rv-sync-tile" aria-label="Revision Village sync">
+        <div class="rv-sync__head">
+          <span class="label">Revision Village sync</span>
+          <span class="rv-sync__time" id="rv-sync-time">${escapeHtml(rvSync.hasSynced ? `synced ${rvSync.syncedLabel}` : "not synced")}</span>
+        </div>
+        ${rvSync.hasSynced
+          ? `<div class="rv-sync__metrics" id="rv-sync-metrics">
+              <div class="rv-sync__metric">
+                <strong id="rv-sync-questionbank">${rvSync.questionbankCompleted}</strong>
+                <span>Qn bank done</span>
+              </div>
+              <div class="rv-sync__metric">
+                <strong id="rv-sync-quiz">${rvSync.quizCompleted}</strong>
+                <span>Quiz done</span>
+              </div>
+              <div class="rv-sync__metric">
+                <strong id="rv-sync-revisit">${rvSync.revisitCount}</strong>
+                <span>Revisit backlog</span>
+              </div>
+            </div>`
+          : `<p class="status" id="rv-sync-hint">Not synced yet — open a Revision Village page while logged in</p>`}
       </article>
 
       ${isFirstRun

@@ -207,6 +207,13 @@ function defaultState() {
     pageQuestionProgress: {},
     questions: {},
     skills: {},
+    rvSync: {
+      syncedAt: null,
+      questionbankCompleted: 0,
+      quizCompleted: 0,
+      revisitCount: 0,
+      revisitQuestionIds: []
+    },
     levelUpPending: false,
     lastLevelUp: null,
     lastEndedSessionId: null
@@ -257,6 +264,8 @@ function normalizeQuestionRecord(key, raw, fallbackPageKey) {
     calculatorAllowed: boolOrNull(entry.calculatorAllowed),
     completedAt: isoOrNull(entry.completedAt) ?? isoOrNull(entry.ratedAt),
     rated: entry.rated === true,
+    // Imported from the RV account sync: completed on RV, never XP-bearing here.
+    imported: entry.imported === true,
     understood: boolOrNull(entry.understood),
     firstTry: boolOrNull(entry.firstTry),
     xp: int(entry.xp, 0)
@@ -273,8 +282,32 @@ function normalizeSkill(raw) {
     completed: int(entry.completed, 0),
     // A missing or non-positive total means "unknown", never "already complete".
     total: total !== null && total > 0 ? total : null,
+    // Where `total` came from: the visited page's real count ("page") beats the
+    // RV progress estimate ("rv-progress"); null is an unknown/legacy total.
+    totalSource: entry.totalSource === "page" || entry.totalSource === "rv-progress" ? entry.totalSource : null,
     xp: int(entry.xp, 0),
     lastPracticedAt: isoOrNull(entry.lastPracticedAt)
+  };
+}
+var REVISIT_ID_CAP = 2e3;
+function normalizeRvSync(raw) {
+  const entry = isPlainObject(raw) ? raw : {};
+  const ids = [];
+  const seen = /* @__PURE__ */ new Set();
+  if (Array.isArray(entry.revisitQuestionIds)) {
+    for (const value of entry.revisitQuestionIds) {
+      const id = strOrNull(value);
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      if (ids.length < REVISIT_ID_CAP) ids.push(id);
+    }
+  }
+  return {
+    syncedAt: isoOrNull(entry.syncedAt),
+    questionbankCompleted: int(entry.questionbankCompleted, 0),
+    quizCompleted: int(entry.quizCompleted, 0),
+    revisitCount: Math.max(int(entry.revisitCount, 0), ids.length),
+    revisitQuestionIds: ids
   };
 }
 var UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -307,6 +340,7 @@ function migrateQuestionDifficulty(raw) {
       calculatorAllowed: null,
       completedAt: isoOrNull(value.ratedAt),
       rated: true,
+      imported: false,
       understood: boolOrNull(value.understood),
       firstTry: boolOrNull(value.firstTry),
       xp: int(value.xp, rating !== null ? Math.round(Math.max(0, rating) * 20) : 0)
@@ -416,6 +450,7 @@ function normalizeState(raw) {
       state.skills[key] = normalizeSkill(value);
     }
   }
+  state.rvSync = normalizeRvSync(source.rvSync);
   state.levelUpPending = source.levelUpPending === true;
   if (isPlainObject(source.lastLevelUp)) {
     const from = int(source.lastLevelUp.from, 0);
@@ -683,6 +718,7 @@ function skillEntry(state, skillKey) {
       subtopicName: null,
       completed: 0,
       total: null,
+      totalSource: null,
       xp: 0,
       lastPracticedAt: null
     };
@@ -730,6 +766,131 @@ function normalizeMeta(meta) {
     maximumMark: Number.isFinite(maximumMark) ? maximumMark : null,
     calculatorAllowed: boolOrNull2(source.calculatorAllowed)
   };
+}
+function plainOrNull(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+function isoOrNull2(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const fromMs = new Date(value);
+    return Number.isNaN(fromMs.getTime()) ? null : fromMs.toISOString();
+  }
+  const raw = text(value);
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+function laterIso(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a > b ? a : b;
+}
+function deriveSkillTotal(count, percentage) {
+  if (percentage === null || !(percentage > 0)) return null;
+  const estimate = percentage > 1 ? count * 100 / percentage : count / percentage;
+  const derived = Math.round(estimate);
+  if (!Number.isFinite(derived) || derived <= 0) return null;
+  return Math.max(derived, count);
+}
+function applyRvSync(state, effects, payload, nowIso) {
+  const subjects = plainOrNull(payload.subjects) ?? {};
+  const subtopics = plainOrNull(payload.subtopics) ?? {};
+  const rows = Array.isArray(payload.completed) ? payload.completed : [];
+  const seenQuestionIds = /* @__PURE__ */ new Set();
+  const groups = /* @__PURE__ */ new Map();
+  let imported = 0;
+  let totalCompleted = 0;
+  for (const row of rows) {
+    const entry = plainOrNull(row);
+    if (!entry) continue;
+    const questionId = text(entry.questionId);
+    if (!questionId || seenQuestionIds.has(questionId)) continue;
+    seenQuestionIds.add(questionId);
+    totalCompleted += 1;
+    const subtopicId = text(entry.subtopicId);
+    const subtopic = subtopicId ? plainOrNull(subtopics[subtopicId]) : null;
+    const subjectId = (subtopic ? text(subtopic.subjectId) : null) ?? text(entry.subjectId);
+    const subject = subjectId ? plainOrNull(subjects[subjectId]) : null;
+    const groupSlug = subject ? text(subject.groupSlug) : null;
+    const subjectSlug = subject ? text(subject.slug) : null;
+    const subtopicSlug = subtopic ? text(subtopic.slug) : null;
+    const topicSlug = subtopic ? text(subtopic.topicSlug) : null;
+    const fullSubjectSlug = groupSlug && subjectSlug ? `${groupSlug}/${subjectSlug}` : null;
+    const skillKey = fullSubjectSlug && subtopicSlug ? `${fullSubjectSlug}/${subtopicSlug}` : null;
+    const pageKey = skillKey ? `/${[groupSlug, subjectSlug, "questionbank", topicSlug, subtopicSlug].filter(Boolean).join("/")}` : null;
+    const completedAt = isoOrNull2(entry.completedAt);
+    if (skillKey) {
+      let group = groups.get(skillKey);
+      if (!group) {
+        const percentage = subtopic ? Number(subtopic.progressPercentage) : NaN;
+        group = {
+          count: 0,
+          newest: null,
+          subjectSlug: fullSubjectSlug,
+          subjectName: subject ? text(subject.shortName) ?? text(subject.name) : null,
+          topicName: subtopic ? text(subtopic.topicName) : null,
+          subtopicName: subtopic ? text(subtopic.name) : null,
+          progressPercentage: Number.isFinite(percentage) ? percentage : null
+        };
+        groups.set(skillKey, group);
+      }
+      group.count += 1;
+      group.newest = laterIso(group.newest, completedAt);
+    }
+    const questionKey = `rv:${questionId}`;
+    if (state.questions[questionKey]) continue;
+    state.questions[questionKey] = {
+      ref: null,
+      pageKey,
+      subjectSlug: fullSubjectSlug,
+      subtopicId,
+      skillKey,
+      difficultyLevel: null,
+      difficultyValue: null,
+      maximumMark: null,
+      calculatorAllowed: null,
+      completedAt,
+      rated: true,
+      imported: true,
+      understood: null,
+      firstTry: null,
+      xp: 0
+    };
+    imported += 1;
+  }
+  for (const [skillKey, group] of groups) {
+    const skill = skillEntry(state, skillKey);
+    skill.subjectSlug = group.subjectSlug ?? skill.subjectSlug;
+    skill.subjectName = group.subjectName ?? skill.subjectName;
+    skill.topicName = group.topicName ?? skill.topicName;
+    skill.subtopicName = group.subtopicName ?? skill.subtopicName;
+    skill.completed = Math.max(skill.completed, group.count);
+    if (skill.totalSource !== "page") {
+      const derived = deriveSkillTotal(group.count, group.progressPercentage);
+      skill.total = derived;
+      skill.totalSource = derived === null ? null : "rv-progress";
+    }
+    skill.lastPracticedAt = laterIso(skill.lastPracticedAt, group.newest);
+  }
+  const revisitIds = [];
+  const seenRevisit = /* @__PURE__ */ new Set();
+  const revisitRaw = Array.isArray(payload.revisitQuestionIds) ? payload.revisitQuestionIds : [];
+  for (const value of revisitRaw) {
+    const id = text(value);
+    if (!id || seenRevisit.has(id)) continue;
+    seenRevisit.add(id);
+    if (revisitIds.length < REVISIT_ID_CAP) revisitIds.push(id);
+  }
+  const quizCompleted = Math.max(0, Math.floor(finite2(payload.quizCompleted, 0)));
+  const revisitCount = seenRevisit.size;
+  state.rvSync = {
+    syncedAt: isoOrNull2(payload.syncedAt) ?? nowIso,
+    questionbankCompleted: totalCompleted,
+    quizCompleted,
+    revisitCount,
+    revisitQuestionIds: revisitIds
+  };
+  effects.sync = { imported, totalCompleted, quizCompleted, revisitCount };
 }
 function reduce(rawState, event, now = Date.now()) {
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now();
@@ -784,7 +945,11 @@ function reduce(rawState, event, now = Date.now()) {
         entry.topicName = text(skill.topicName) ?? entry.topicName;
         entry.subtopicName = text(skill.subtopicName) ?? entry.subtopicName;
         const skillTotal = Number(skill.total);
-        if (Number.isFinite(skillTotal) && skillTotal > 0) entry.total = skillTotal;
+        if (Number.isFinite(skillTotal) && skillTotal > 0) {
+          entry.total = skillTotal;
+          entry.totalSource = "page";
+        }
+        if (completed > entry.completed) entry.completed = completed;
       }
       break;
     }
@@ -819,6 +984,7 @@ function reduce(rawState, event, now = Date.now()) {
         calculatorAllowed: meta.calculatorAllowed,
         completedAt: nowIso,
         rated: false,
+        imported: false,
         understood: null,
         firstTry: null,
         xp: award.total
@@ -883,6 +1049,10 @@ function reduce(rawState, event, now = Date.now()) {
       }
       xpGain = bonus;
       effects.questionKey = questionKey;
+      break;
+    }
+    case "rvSync": {
+      applyRvSync(state, effects, payload, nowIso);
       break;
     }
     case "endSession": {

@@ -6,7 +6,7 @@ import {
   PROFILE_NAME_MAX_LENGTH,
   QSS_COST
 } from "./constants.js";
-import { defaultState, normalizeState } from "./schema.js";
+import { REVISIT_ID_CAP, defaultState, normalizeState } from "./schema.js";
 import { applyXP, calcQuestionXP } from "./xp.js";
 import { dayDiff, localDayKey } from "./dates.js";
 import { evaluateAchievements } from "./achievements.js";
@@ -79,6 +79,7 @@ function skillEntry(state, skillKey) {
       subtopicName: null,
       completed: 0,
       total: null,
+      totalSource: null,
       xp: 0,
       lastPracticedAt: null
     };
@@ -130,6 +131,167 @@ function normalizeMeta(meta) {
     maximumMark: Number.isFinite(maximumMark) ? maximumMark : null,
     calculatorAllowed: boolOrNull(source.calculatorAllowed)
   };
+}
+
+function plainOrNull(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : null;
+}
+
+function isoOrNull(value) {
+  if (typeof value === "number" && Number.isFinite(value)) {
+    const fromMs = new Date(value);
+    return Number.isNaN(fromMs.getTime()) ? null : fromMs.toISOString();
+  }
+  const raw = text(value);
+  if (!raw) return null;
+  const parsed = new Date(raw);
+  return Number.isNaN(parsed.getTime()) ? null : parsed.toISOString();
+}
+
+/** Newest of two ISO timestamps (both already normalized to UTC "Z" form). */
+function laterIso(a, b) {
+  if (!a) return b ?? null;
+  if (!b) return a;
+  return a > b ? a : b;
+}
+
+/**
+ * Subtopic size estimated from RV's progress reading. `progress_percentage` is a
+ * 0-1 fraction despite its name (0.06 for 1 of 16); a value above 1 is read as a
+ * 0-100 percentage. 0 / missing / negative means "no reading" -> null, and the
+ * estimate is never smaller than the number of questions already completed.
+ */
+function deriveSkillTotal(count, percentage) {
+  if (percentage === null || !(percentage > 0)) return null;
+  const estimate = percentage > 1 ? (count * 100) / percentage : count / percentage;
+  const derived = Math.round(estimate);
+  if (!Number.isFinite(derived) || derived <= 0) return null;
+  return Math.max(derived, count);
+}
+
+/**
+ * Imports an RV account snapshot: completed questions become XP-free records
+ * (`imported: true`, `rated: true`, `xp: 0`) and subtopic skills learn their RV
+ * completion counts. Imports never award XP and never touch daily buckets, the
+ * daily streak or the question streak. Malformed rows are skipped.
+ */
+function applyRvSync(state, effects, payload, nowIso) {
+  const subjects = plainOrNull(payload.subjects) ?? {};
+  const subtopics = plainOrNull(payload.subtopics) ?? {};
+  const rows = Array.isArray(payload.completed) ? payload.completed : [];
+
+  const seenQuestionIds = new Set();
+  const groups = new Map();
+  let imported = 0;
+  let totalCompleted = 0;
+
+  for (const row of rows) {
+    const entry = plainOrNull(row);
+    if (!entry) continue;
+    const questionId = text(entry.questionId);
+    if (!questionId || seenQuestionIds.has(questionId)) continue;
+    seenQuestionIds.add(questionId);
+    totalCompleted += 1;
+
+    const subtopicId = text(entry.subtopicId);
+    const subtopic = subtopicId ? plainOrNull(subtopics[subtopicId]) : null;
+    const subjectId = (subtopic ? text(subtopic.subjectId) : null) ?? text(entry.subjectId);
+    const subject = subjectId ? plainOrNull(subjects[subjectId]) : null;
+
+    const groupSlug = subject ? text(subject.groupSlug) : null;
+    const subjectSlug = subject ? text(subject.slug) : null;
+    const subtopicSlug = subtopic ? text(subtopic.slug) : null;
+    const topicSlug = subtopic ? text(subtopic.topicSlug) : null;
+    const fullSubjectSlug = groupSlug && subjectSlug ? `${groupSlug}/${subjectSlug}` : null;
+    // Identical to the content script's route-based skill key.
+    const skillKey = fullSubjectSlug && subtopicSlug ? `${fullSubjectSlug}/${subtopicSlug}` : null;
+    const pageKey = skillKey
+      ? `/${[groupSlug, subjectSlug, "questionbank", topicSlug, subtopicSlug].filter(Boolean).join("/")}`
+      : null;
+    const completedAt = isoOrNull(entry.completedAt);
+
+    if (skillKey) {
+      let group = groups.get(skillKey);
+      if (!group) {
+        const percentage = subtopic ? Number(subtopic.progressPercentage) : NaN;
+        group = {
+          count: 0,
+          newest: null,
+          subjectSlug: fullSubjectSlug,
+          subjectName: subject ? (text(subject.shortName) ?? text(subject.name)) : null,
+          topicName: subtopic ? text(subtopic.topicName) : null,
+          subtopicName: subtopic ? text(subtopic.name) : null,
+          progressPercentage: Number.isFinite(percentage) ? percentage : null
+        };
+        groups.set(skillKey, group);
+      }
+      group.count += 1;
+      group.newest = laterIso(group.newest, completedAt);
+    }
+
+    const questionKey = `rv:${questionId}`;
+    // A locally completed (and possibly XP-bearing) record always wins.
+    if (state.questions[questionKey]) continue;
+    state.questions[questionKey] = {
+      ref: null,
+      pageKey,
+      subjectSlug: fullSubjectSlug,
+      subtopicId,
+      skillKey,
+      difficultyLevel: null,
+      difficultyValue: null,
+      maximumMark: null,
+      calculatorAllowed: null,
+      completedAt,
+      rated: true,
+      imported: true,
+      understood: null,
+      firstTry: null,
+      xp: 0
+    };
+    imported += 1;
+  }
+
+  for (const [skillKey, group] of groups) {
+    const skill = skillEntry(state, skillKey);
+    skill.subjectSlug = group.subjectSlug ?? skill.subjectSlug;
+    skill.subjectName = group.subjectName ?? skill.subjectName;
+    skill.topicName = group.topicName ?? skill.topicName;
+    skill.subtopicName = group.subtopicName ?? skill.subtopicName;
+    skill.completed = Math.max(skill.completed, group.count);
+    // RV's `progress_percentage` is a 0-1 fraction despite its name (values > 1 are
+    // treated as a 0-100 percentage), is often 0 even with completions, and only ever
+    // yields an estimate: a real page count (totalSource "page") always wins.
+    if (skill.totalSource !== "page") {
+      const derived = deriveSkillTotal(group.count, group.progressPercentage);
+      skill.total = derived;
+      skill.totalSource = derived === null ? null : "rv-progress";
+    }
+    skill.lastPracticedAt = laterIso(skill.lastPracticedAt, group.newest);
+  }
+
+  const revisitIds = [];
+  const seenRevisit = new Set();
+  const revisitRaw = Array.isArray(payload.revisitQuestionIds) ? payload.revisitQuestionIds : [];
+  for (const value of revisitRaw) {
+    const id = text(value);
+    if (!id || seenRevisit.has(id)) continue;
+    seenRevisit.add(id);
+    if (revisitIds.length < REVISIT_ID_CAP) revisitIds.push(id);
+  }
+
+  const quizCompleted = Math.max(0, Math.floor(finite(payload.quizCompleted, 0)));
+  const revisitCount = seenRevisit.size;
+
+  state.rvSync = {
+    syncedAt: isoOrNull(payload.syncedAt) ?? nowIso,
+    questionbankCompleted: totalCompleted,
+    quizCompleted,
+    revisitCount,
+    revisitQuestionIds: revisitIds
+  };
+
+  effects.sync = { imported, totalCompleted, quizCompleted, revisitCount };
 }
 
 /**
@@ -197,7 +359,15 @@ export function reduce(rawState, event, now = Date.now()) {
         entry.topicName = text(skill.topicName) ?? entry.topicName;
         entry.subtopicName = text(skill.subtopicName) ?? entry.subtopicName;
         const skillTotal = Number(skill.total);
-        if (Number.isFinite(skillTotal) && skillTotal > 0) entry.total = skillTotal;
+        // The visited page carries RV's real question count: authoritative forever.
+        if (Number.isFinite(skillTotal) && skillTotal > 0) {
+          entry.total = skillTotal;
+          entry.totalSource = "page";
+        }
+        // The page's tick count is RV's own completion state for this subtopic and
+        // covers rows the sync cannot attribute (RV omits subtopic_id on some of
+        // them). Counting only: no question records, no XP, no streaks.
+        if (completed > entry.completed) entry.completed = completed;
       }
       break;
     }
@@ -239,6 +409,7 @@ export function reduce(rawState, event, now = Date.now()) {
         calculatorAllowed: meta.calculatorAllowed,
         completedAt: nowIso,
         rated: false,
+        imported: false,
         understood: null,
         firstTry: null,
         xp: award.total
@@ -315,6 +486,11 @@ export function reduce(rawState, event, now = Date.now()) {
 
       xpGain = bonus;
       effects.questionKey = questionKey;
+      break;
+    }
+
+    case "rvSync": {
+      applyRvSync(state, effects, payload, nowIso);
       break;
     }
 
