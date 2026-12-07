@@ -44,8 +44,16 @@ export function getTopSubject(state) {
   return { label, time: topMs };
 }
 
-// Orbit radius for the six stat bubbles, derived from the card's rendered size
-// so they never clip out of the circle or off a short viewport.
+export function greetingFor(date) {
+  const hour = date.getHours();
+  if (hour >= 5 && hour < 12) return "Good morning";
+  if (hour >= 12 && hour < 18) return "Good afternoon";
+  return "Good evening";
+}
+
+// Orbit radius for the six stat bubbles, derived from the card's layout size so they
+// never clip out of the circle or off a short viewport. `.rv-wc__orbit` in styles.js
+// draws the same circle (inset = bubbleRadius + gutter).
 export function orbitRadius(cardRect, bubbleRadius = 60, gutter = 10) {
   const diameter = Math.min(cardRect.width, cardRect.height);
   return Math.max(0, diameter / 2 - bubbleRadius - gutter);

@@ -8,6 +8,7 @@ import {
   getPageKey,
   getQuestionMeta,
   getSkillPayload,
+  readAnswerOutcome,
   readPageContext,
   resetPageContext
 } from "../rv-page.js";
@@ -46,6 +47,8 @@ export function createQuestionTracker({ send, ui, onPathChange }) {
       ui.queueRatingPopup({
         questionKey: entry.key,
         meta,
+        // RV's own right/wrong marking for multiple choice; null → the student self-reports.
+        answer: readAnswerOutcome(entry),
         state: response.state,
         onSubmit: (rating) => {
           const event = {

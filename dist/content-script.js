@@ -11,12 +11,17 @@
   var MAX_LEVEL = 50;
   var MAX_TIME_DELTA_MS = 6e4;
   var IDLE_TIMEOUT_MS = 3e5;
+  var DEFAULT_DAILY_GOAL = 5;
   var MAX_XP_MULTIPLIER = 3;
 
   // src/content/constants.js
   var QUESTION_TOGGLE_SELECTOR = '[data-analytics-name="toggleQuestionCompletion"]';
   var COMPLETE_ICON_SELECTOR = '[data-testid="CheckCircleIcon"]';
   var NEXT_DATA_SELECTOR = "script#__NEXT_DATA__";
+  var ANSWER_LETTER_PATTERN = /^[A-H]$/;
+  var ANSWER_CORRECT_FILL = "#12b76a";
+  var DIFFICULTY_STARS_SELECTOR = '[role="img"][aria-label$=" Stars"]';
+  var DIFFICULTY_POINTS_PER_STAR = 20;
   var SESSION_FLUSH_INTERVAL_MS = 15e3;
   var MIN_FLUSH_MS = 1e3;
   var ACTIVITY_EVENTS = ["keydown", "pointerdown", "scroll", "wheel"];
@@ -376,11 +381,21 @@
     });
     return questions;
   }
+  function findCard(questionId, toggleElement) {
+    const card = questionId ? document.getElementById(questionId) : null;
+    if (card) return card;
+    return toggleElement ? toggleElement.closest("[id]") : null;
+  }
   function readCardMeta(questionId, toggleElement) {
-    const meta = { difficultyLevel: null, calculatorAllowed: null };
-    let card = questionId ? document.getElementById(questionId) : null;
-    if (!card && toggleElement) card = toggleElement.closest("[id]");
+    const meta = { difficultyLevel: null, difficultyValue: null, calculatorAllowed: null };
+    const card = findCard(questionId, toggleElement);
     if (!card) return meta;
+    const stars = Number.parseFloat(
+      card.querySelector(DIFFICULTY_STARS_SELECTOR)?.getAttribute("aria-label") ?? ""
+    );
+    if (Number.isFinite(stars) && stars > 0 && stars <= 5) {
+      meta.difficultyValue = stars * DIFFICULTY_POINTS_PER_STAR;
+    }
     const nodes = [...card.querySelectorAll("p, span")].slice(0, 60);
     for (const node of nodes) {
       const text2 = (node.textContent ?? "").trim().toLowerCase();
@@ -398,16 +413,38 @@
     const resolved = typeof entry === "string" ? collectQuestions(context.pageKey).get(entry) ?? null : entry ?? null;
     const questionId = resolved?.questionId ?? null;
     const fromData = questionId ? context.questions.get(questionId) ?? null : null;
-    const fromDom = fromData && fromData.difficultyLevel !== null && fromData.calculatorAllowed !== null ? { difficultyLevel: null, calculatorAllowed: null } : readCardMeta(questionId, resolved?.element ?? null);
+    const fromDom = fromData && fromData.difficultyLevel !== null && fromData.calculatorAllowed !== null ? { difficultyLevel: null, difficultyValue: null, calculatorAllowed: null } : readCardMeta(questionId, resolved?.element ?? null);
     return {
       ref: resolved?.ref ?? fromData?.ref ?? null,
       subjectSlug: context.subject.slug,
       subtopicId: fromData?.subtopicId ?? context.subtopic.id ?? null,
       skillKey: context.skillKey,
       difficultyLevel: fromData?.difficultyLevel ?? fromDom.difficultyLevel,
-      difficultyValue: fromData?.difficultyValue ?? null,
+      difficultyValue: fromData?.difficultyValue ?? fromDom.difficultyValue,
       maximumMark: fromData?.maximumMark ?? null,
       calculatorAllowed: fromData?.calculatorAllowed ?? fromDom.calculatorAllowed
+    };
+  }
+  function readAnswerOutcome(entry) {
+    const card = findCard(entry?.questionId ?? null, entry?.element ?? null);
+    if (!card) return null;
+    const marks = [];
+    for (const button of card.querySelectorAll("button")) {
+      const letter = (button.textContent ?? "").trim();
+      if (!ANSWER_LETTER_PATTERN.test(letter)) continue;
+      const icon = button.querySelector("svg");
+      if (icon) marks.push({ letter, fill: (icon.getAttribute("fill") ?? "").toLowerCase() });
+    }
+    if (marks.length === 0) return null;
+    if (marks.length === 1) {
+      return { correct: true, selected: marks[0].letter, answer: marks[0].letter };
+    }
+    const right = marks.filter((mark) => mark.fill === ANSWER_CORRECT_FILL);
+    const known = marks.length === 2 && right.length === 1;
+    return {
+      correct: false,
+      selected: known ? marks.find((mark) => mark !== right[0]).letter : null,
+      answer: known ? right[0].letter : null
     };
   }
 
@@ -698,6 +735,8 @@
         ui.queueRatingPopup({
           questionKey: entry.key,
           meta,
+          // RV's own right/wrong marking for multiple choice; null → the student self-reports.
+          answer: readAnswerOutcome(entry),
           state: response.state,
           onSubmit: (rating) => {
             const event = {
@@ -1500,6 +1539,39 @@
       border-color: #34d399;
       box-shadow: 0 0 6px rgba(52, 211, 153, 0.7);
     }
+    .rv-diff__verdict {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 14px;
+      border: 1px solid rgba(52, 211, 153, 0.45);
+      background: rgba(52, 211, 153, 0.1);
+      color: rgba(236, 253, 245, 0.92);
+      font-size: 13px;
+    }
+    .rv-diff__verdict strong { font-weight: 700; color: #ffffff; }
+    .rv-diff__verdict-mark {
+      display: grid;
+      place-items: center;
+      width: 18px;
+      height: 18px;
+      border-radius: 50%;
+      background: #34d399;
+      color: #022c22;
+      font-size: 11px;
+      font-weight: 800;
+      flex-shrink: 0;
+    }
+    .rv-diff__verdict--wrong {
+      border-color: rgba(248, 113, 113, 0.45);
+      background: rgba(248, 113, 113, 0.1);
+      color: rgba(254, 242, 242, 0.92);
+    }
+    .rv-diff__verdict--wrong .rv-diff__verdict-mark {
+      background: #f87171;
+      color: #450a0a;
+    }
     .rv-diff__xp-preview {
       text-align: center;
       font-size: 13px;
@@ -1607,12 +1679,13 @@
       align-items: center;
       justify-content: center;
       padding: 16px;
-      background: rgba(2, 6, 23, 0.78);
-      backdrop-filter: blur(14px) saturate(140%);
-      -webkit-backdrop-filter: blur(14px) saturate(140%);
+      background: radial-gradient(circle at 50% 46%, rgba(7, 30, 40, 0.7), rgba(2, 9, 16, 0.9) 70%);
+      backdrop-filter: blur(18px) saturate(130%);
+      -webkit-backdrop-filter: blur(18px) saturate(130%);
       opacity: 0;
       transition: opacity 420ms ease;
       font-family: system-ui, sans-serif;
+      font-variant-numeric: tabular-nums;
       overflow-y: auto;
     }
     #rv-welcome.rv-wc--enter { opacity: 1; }
@@ -1623,21 +1696,24 @@
       height: min(860px, calc(100vw - 32px), calc(96vh - 32px));
       overflow: visible;
       border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.1);
+      border: 1px solid rgba(153, 246, 228, 0.14);
       background:
-        linear-gradient(160deg, rgba(255, 255, 255, 0.07), rgba(255, 255, 255, 0.02)),
-        linear-gradient(180deg, rgba(4, 14, 26, 0.98), rgba(6, 22, 36, 0.97));
+        radial-gradient(circle at 50% 50%, rgba(94, 234, 212, 0.09), transparent 44%),
+        radial-gradient(ellipse at 28% 8%, rgba(255, 255, 255, 0.08), transparent 40%),
+        linear-gradient(180deg, #0c1f2a, #06131c);
       box-shadow:
-        0 40px 80px rgba(2, 6, 23, 0.7),
-        inset 0 1px 0 rgba(255, 255, 255, 0.1);
+        0 50px 120px rgba(1, 14, 22, 0.75),
+        0 0 0 12px rgba(94, 234, 212, 0.025),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12),
+        inset 0 -40px 80px rgba(1, 10, 16, 0.45);
       padding: 0;
       display: flex;
       align-items: center;
       justify-content: center;
       opacity: 0;
-      transform: scale(0.88) translateY(24px);
+      transform: scale(0.9) translateY(24px);
       transition:
-        transform 500ms cubic-bezier(0.16, 1, 0.3, 1),
+        transform 560ms cubic-bezier(0.16, 1, 0.3, 1),
         opacity 420ms ease;
       outline: none;
     }
@@ -1649,26 +1725,17 @@
       opacity: 0;
       transform: scale(0.94) translateY(12px);
     }
-    .rv-wc__shine {
-      position: absolute;
-      inset: 0;
-      border-radius: inherit;
-      background:
-        radial-gradient(ellipse at 20% 10%, rgba(255, 255, 255, 0.08), transparent 36%),
-        radial-gradient(ellipse at 85% 90%, rgba(103, 232, 249, 0.06), transparent 38%);
-      pointer-events: none;
-    }
     .rv-wc__blob {
       position: absolute;
       border-radius: 50%;
-      filter: blur(50px);
+      filter: blur(60px);
       pointer-events: none;
       will-change: transform, opacity;
     }
     .rv-wc__blob--a {
       width: 260px;
       height: 260px;
-      background: rgba(55, 211, 194, 0.12);
+      background: rgba(45, 212, 191, 0.12);
       top: -80px;
       left: -60px;
       animation: rv-wc-blob-a 18s ease-in-out infinite;
@@ -1676,7 +1743,7 @@
     .rv-wc__blob--b {
       width: 220px;
       height: 220px;
-      background: rgba(142, 227, 255, 0.1);
+      background: rgba(94, 234, 212, 0.08);
       bottom: -60px;
       right: -40px;
       animation: rv-wc-blob-b 22s ease-in-out infinite;
@@ -1691,77 +1758,169 @@
       35%  { transform: translate(-70px, -50px) scale(1.2); opacity: 1; }
       65%  { transform: translate(-30px, -100px) scale(0.85); opacity: 0.5; }
     }
-    .rv-wc__ascii {
-      font-family: "Courier New", Courier, monospace;
-      font-size: 13.5px;
-      line-height: 1.28;
-      text-align: left;
-      letter-spacing: 0;
-      margin: 0 0 0 -20px;
-      user-select: none;
+    /* The circle the bubbles sit on: inset = bubble radius (60) + gutter (10), see orbitRadius. */
+    .rv-wc__orbit {
+      position: absolute;
+      inset: 70px;
+      border-radius: 50%;
+      border: 1px dashed rgba(153, 246, 228, 0.14);
+      pointer-events: none;
+      animation: rv-wc-orbit-spin 240s linear infinite;
+    }
+    @keyframes rv-wc-orbit-spin {
+      to { transform: rotate(360deg); }
+    }
+    .rv-wc__orbital {
       position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: center;
+      justify-content: center;
       z-index: 1;
-      white-space: pre;
-      overflow: visible;
-      background: linear-gradient(
-        105deg,
-        #67e8f9 0%,
-        #37d3c2 12%,
-        #818cf8 26%,
-        #67e8f9 38%,
-        #34d399 50%,
-        #818cf8 62%,
-        #37d3c2 74%,
-        #67e8f9 86%,
-        #818cf8 100%
-      );
-      background-size: 300% 300%;
-      -webkit-background-clip: text;
-      background-clip: text;
-      -webkit-text-fill-color: transparent;
-      animation: rv-wc-ascii-wave 8s ease-in-out infinite;
+    }
+    .rv-wc__center-top {
+      position: absolute;
+      top: 9.5%;
+      left: 50%;
+      transform: translateX(-50%);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 10px;
+      max-width: 380px;
+      z-index: 2;
+      white-space: nowrap;
     }
     .rv-wc__clock {
-      font-size: 44px;
-      font-weight: 800;
-      letter-spacing: -0.05em;
-      text-align: center;
-      background: linear-gradient(135deg, #67e8f9 0%, #37d3c2 55%, #f0f9ff 100%);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-      background-clip: text;
-      position: relative;
-      z-index: 1;
+      padding: 5px 13px;
+      border-radius: 999px;
+      border: 1px solid rgba(94, 234, 212, 0.24);
+      background: rgba(94, 234, 212, 0.07);
+      color: #5eead4;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
       line-height: 1;
     }
     .rv-wc__colon {
-      -webkit-text-fill-color: initial;
-      color: #67e8f9;
-      animation: rv-wc-blink 3s steps(1, end) infinite;
+      animation: rv-wc-blink 2s steps(1, end) infinite;
     }
     @keyframes rv-wc-blink {
-      0%  { color: #67e8f9; }
-      50% { color: rgba(0, 0, 0, 0); }
+      50% { opacity: 0.25; }
     }
     .rv-wc__hero {
-      text-align: center;
-      font-size: 18px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      font-size: 27px;
       font-weight: 700;
-      line-height: 1.4;
-      position: relative;
-      z-index: 1;
-      color: rgba(248, 250, 252, 0.7);
+      letter-spacing: -0.025em;
+      line-height: 1.2;
+      color: rgba(226, 232, 240, 0.66);
     }
-    .rv-wc__hero-name {
-      color: rgba(248, 250, 252, 0.9);
-      margin-right: 6px;
+    .rv-wc__hero-name { color: #f8fafc; }
+
+    /* Centre piece: level ring over the dimmed ASCII texture. */
+    .rv-wc__core {
+      position: relative;
+      width: 304px;
+      height: 304px;
+      border-radius: 50%;
+      display: grid;
+      place-items: center;
+      background: radial-gradient(circle, rgba(6, 19, 28, 0.2), rgba(6, 19, 28, 0.75) 72%);
+      box-shadow: inset 0 0 60px rgba(94, 234, 212, 0.06);
+    }
+    .rv-wc__ascii {
+      position: absolute;
+      inset: 0;
+      margin: 0;
+      display: grid;
+      place-content: center;
+      overflow: hidden;
+      border-radius: 50%;
+      font-family: "Courier New", Courier, monospace;
+      font-size: 9.5px;
+      line-height: 1.28;
+      letter-spacing: 0;
+      white-space: pre;
+      text-align: left;
+      color: #5eead4;
+      opacity: 0.2;
+      user-select: none;
+      pointer-events: none;
+      -webkit-mask-image: radial-gradient(circle, #000 34%, transparent 70%);
+      mask-image: radial-gradient(circle, #000 34%, transparent 70%);
+    }
+    .rv-wc__ring {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      transform: rotate(-90deg);
+      overflow: visible;
+    }
+    .rv-wc__ring-track,
+    .rv-wc__ring-fill {
+      fill: none;
+      stroke-width: 3;
+    }
+    .rv-wc__ring-track { stroke: rgba(255, 255, 255, 0.08); }
+    .rv-wc__ring-fill {
+      stroke: #5eead4;
+      stroke-linecap: round;
+      stroke-dasharray: 100 100;
+      stroke-dashoffset: 100;
+      filter: drop-shadow(0 0 3px rgba(94, 234, 212, 0.55));
+      transition: stroke-dashoffset 1200ms cubic-bezier(0.16, 1, 0.3, 1) 300ms;
+    }
+    #rv-welcome.rv-wc--enter .rv-wc__ring-fill {
+      stroke-dashoffset: calc(100 - var(--rv-wc-progress, 0));
+    }
+    .rv-wc__core-text {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      text-align: center;
+      max-width: 230px;
+    }
+    .rv-wc__core-label {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.24em;
+      text-indent: 0.24em;
+      text-transform: uppercase;
+      color: rgba(203, 213, 225, 0.55);
+    }
+    .rv-wc__core-level {
+      font-size: 104px;
+      font-weight: 800;
+      line-height: 1;
+      letter-spacing: -0.05em;
+      color: #f8fafc;
+      text-shadow: 0 8px 36px rgba(94, 234, 212, 0.28);
+    }
+    .rv-wc__core-sub {
+      margin-top: 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: rgba(203, 213, 225, 0.6);
     }
     .rv-wc__hero-title {
-      font-size: 20px;
+      max-width: 100%;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      font-size: 19px;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+      line-height: 1.3;
       -webkit-text-fill-color: transparent;
       background-clip: text;
       -webkit-background-clip: text;
-      background: linear-gradient(135deg, #67e8f9, #37d3c2);
+      background: linear-gradient(135deg, #99f6e4, #5eead4);
     }
     .rv-wc__hero-title--bronze {
       background: linear-gradient(135deg, #cd7f32, #e8a96a);
@@ -1790,7 +1949,7 @@
     }
     .rv-wc__hero-title--grandmaster {
       font-family: Georgia, "Times New Roman", serif;
-      font-size: 26px;
+      font-size: 24px;
       background: linear-gradient(135deg, #22d3ee, #818cf8, #22d3ee);
       background-size: 200% auto;
       -webkit-background-clip: text; background-clip: text; -webkit-text-fill-color: transparent;
@@ -1800,30 +1959,7 @@
       0%   { background-position: 0% center; }
       100% { background-position: 200% center; }
     }
-    @keyframes rv-wc-ascii-wave {
-      0%   { background-position: 0% 0%; }
-      33%  { background-position: 100% 50%; }
-      66%  { background-position: 50% 100%; }
-      100% { background-position: 0% 0%; }
-    }
-    .rv-wc__orbital {
-      position: relative;
-      width: 100%;
-      height: 100%;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      z-index: 1;
-    }
-    .rv-wc__center-top {
-      position: absolute;
-      top: 12%;
-      left: 50%;
-      transform: translateX(-50%);
-      text-align: center;
-      z-index: 2;
-      white-space: nowrap;
-    }
+
     .rv-wc__bubbles {
       position: absolute;
       inset: 0;
@@ -1837,135 +1973,176 @@
       margin-left: -60px;
       width: 120px;
       height: 120px;
-      padding: 10px;
+      padding: 12px;
+      box-sizing: border-box;
       border-radius: 50%;
-      border: 1px solid rgba(255, 255, 255, 0.14);
+      border: 1px solid rgba(255, 255, 255, 0.1);
       background:
-        linear-gradient(160deg, rgba(255, 255, 255, 0.12), rgba(255, 255, 255, 0.04)),
-        rgba(6, 18, 32, 0.82);
-      backdrop-filter: blur(12px);
-      -webkit-backdrop-filter: blur(12px);
+        radial-gradient(circle at 30% 18%, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02) 62%),
+        #0b1f2a;
       box-shadow:
-        0 8px 24px rgba(2, 6, 23, 0.5),
-        inset 0 1px 0 rgba(255, 255, 255, 0.14);
+        0 16px 32px rgba(1, 14, 22, 0.6),
+        inset 0 1px 0 rgba(255, 255, 255, 0.16);
       text-align: center;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 2px;
+      gap: 3px;
       cursor: default;
+      opacity: 0;
+      transform: translate(var(--rv-wc-x, 0), var(--rv-wc-y, 0)) scale(0.6);
+      transition:
+        transform 640ms cubic-bezier(0.16, 1, 0.3, 1),
+        opacity 380ms ease;
+      transition-delay: calc(140ms + var(--rv-wc-i, 0) * 55ms);
     }
+    #rv-welcome.rv-wc--enter .rv-wc__bubble {
+      opacity: 1;
+      transform: translate(var(--rv-wc-x, 0), var(--rv-wc-y, 0)) scale(1);
+    }
+    #rv-welcome.rv-wc--exit .rv-wc__bubble { transition-delay: 0ms; }
     .rv-wc__bubble-label {
-      font-size: 10px;
-      font-weight: 800;
-      letter-spacing: 0.12em;
+      font-size: 9.5px;
+      font-weight: 700;
+      letter-spacing: 0.16em;
+      text-indent: 0.16em;
       text-transform: uppercase;
-      color: rgba(226, 232, 240, 0.55);
+      color: #5eead4;
+      opacity: 0.8;
     }
     .rv-wc__bubble-value {
-      font-size: 20px;
+      max-width: 100%;
+      font-size: 21px;
       font-weight: 800;
       color: #f8fafc;
-      letter-spacing: -0.02em;
+      letter-spacing: -0.025em;
       line-height: 1.1;
-      word-break: break-word;
-      hyphens: auto;
+      overflow-wrap: break-word;
+      text-wrap: balance;
+    }
+    .rv-wc__bubble-value--long {
+      font-size: 15px;
+      letter-spacing: -0.01em;
+      line-height: 1.15;
     }
     .rv-wc__bubble-sub {
       font-style: normal;
-      font-size: 10px;
-      color: rgba(226, 232, 240, 0.45);
+      font-size: 10.5px;
+      color: rgba(203, 213, 225, 0.55);
       line-height: 1.3;
-      word-break: break-word;
     }
     .rv-wc__actions {
       position: absolute;
-      bottom: 6%;
+      bottom: 6.5%;
       left: 50%;
       transform: translateX(-50%);
       z-index: 2;
       display: flex;
       flex-direction: column;
       align-items: center;
-      gap: 10px;
+      gap: 12px;
       white-space: nowrap;
     }
     .rv-wc__dismiss {
-      padding: 13px 36px;
+      padding: 13px 34px;
       border-radius: 999px;
       border: 0;
-      background: rgba(255, 255, 255, 0.9);
-      color: #082f49;
+      background: #f1f5f9;
+      color: #06202b;
       font-size: 15px;
       font-weight: 700;
       cursor: pointer;
       letter-spacing: -0.01em;
-      transition: transform 120ms ease, background 120ms ease;
+      box-shadow:
+        0 12px 30px rgba(94, 234, 212, 0.16),
+        inset 0 -2px 0 rgba(6, 32, 43, 0.14);
+      transition: transform 160ms ease, background 160ms ease, box-shadow 160ms ease;
       font-family: inherit;
     }
     .rv-wc__dismiss:hover {
       background: #ffffff;
       transform: translateY(-2px);
+      box-shadow:
+        0 16px 36px rgba(94, 234, 212, 0.26),
+        inset 0 -2px 0 rgba(6, 32, 43, 0.14);
     }
-    .rv-wc__dismiss:active {
-      transform: translateY(0);
-    }
+    .rv-wc__dismiss:active { transform: translateY(0) scale(0.98); }
     .rv-wc__disable {
-      padding: 7px 20px;
-      border-radius: 999px;
-      border: 1px solid rgba(255, 255, 255, 0.22);
+      padding: 2px 4px;
+      border: 0;
+      border-radius: 6px;
       background: transparent;
-      color: rgba(255, 255, 255, 0.5);
+      color: rgba(203, 213, 225, 0.5);
       font-size: 12px;
       font-weight: 500;
+      text-decoration: underline;
+      text-decoration-color: rgba(203, 213, 225, 0.25);
+      text-underline-offset: 3px;
       cursor: pointer;
       font-family: inherit;
-      transition: color 150ms ease, border-color 150ms ease;
+      transition: color 160ms ease, text-decoration-color 160ms ease;
     }
     .rv-wc__disable:hover {
-      color: rgba(255, 255, 255, 0.8);
-      border-color: rgba(255, 255, 255, 0.4);
+      color: rgba(241, 245, 249, 0.9);
+      text-decoration-color: rgba(241, 245, 249, 0.6);
+    }
+    .rv-wc__dismiss:focus-visible,
+    .rv-wc__disable:focus-visible {
+      outline: 2px solid #5eead4;
+      outline-offset: 3px;
     }
 
     /* Compact welcome: the orbit does not fit \u2014 stack it. */
     @media (max-width: 860px), (max-height: 860px) {
       #rv-welcome { align-items: flex-start; }
       .rv-wc__card {
-        width: min(560px, calc(100vw - 24px));
+        width: min(520px, calc(100vw - 24px));
         height: auto;
         max-height: none;
-        border-radius: 28px;
-        padding: 22px 18px 20px;
+        flex-direction: column;
+        gap: 20px;
+        border-radius: 32px;
+        padding: 26px 20px 22px;
         margin: auto;
       }
+      .rv-wc__orbit { display: none; }
       .rv-wc__orbital {
         flex-direction: column;
-        gap: 16px;
+        gap: 18px;
         height: auto;
       }
-      .rv-wc__ascii { display: none; }
       .rv-wc__center-top {
         position: static;
         transform: none;
         white-space: normal;
       }
+      .rv-wc__hero { font-size: 22px; }
+      .rv-wc__core {
+        width: 196px;
+        height: 196px;
+      }
+      .rv-wc__ascii { display: none; }
+      .rv-wc__core-level { font-size: 64px; }
+      .rv-wc__hero-title { font-size: 16px; }
+      .rv-wc__core-sub { margin-top: 4px; font-size: 11px; }
       .rv-wc__bubbles {
         position: static;
-        display: flex;
-        flex-wrap: wrap;
+        display: grid;
+        grid-template-columns: repeat(3, minmax(0, 1fr));
         gap: 8px;
-        justify-content: center;
+        width: 100%;
       }
-      .rv-wc__bubble {
+      .rv-wc__bubble,
+      #rv-welcome.rv-wc--enter .rv-wc__bubble {
         position: static;
-        transform: none !important;
+        transform: none;
         margin: 0;
         width: auto;
-        min-width: 92px;
         height: auto;
-        border-radius: 16px;
-        padding: 10px 12px;
+        min-height: 78px;
+        border-radius: 18px;
+        padding: 10px 8px;
       }
       .rv-wc__actions {
         position: static;
@@ -1974,9 +2151,8 @@
       }
     }
     @media (max-width: 420px) {
-      .rv-wc__clock { font-size: 34px; }
-      .rv-wc__hero { font-size: 15px; }
-      .rv-wc__hero-title { font-size: 17px; }
+      .rv-wc__hero { font-size: 19px; }
+      .rv-wc__bubbles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       .rv-diff__card { padding: 16px 14px 14px; }
       .rv-levelup-overlay__level-num { font-size: 64px; }
     }
@@ -2004,7 +2180,6 @@
         opacity: 0 !important;
       }
       .rv-levelup-overlay__particles { display: none !important; }
-      .rv-wc__colon { color: #67e8f9 !important; }
     }
 `;
   function attachStyles() {
@@ -2207,6 +2382,10 @@
     const num = Number(value);
     return Number.isFinite(num) ? num : fallback;
   }
+  function xpForLevel(level) {
+    const safe = Math.min(MAX_LEVEL, Math.max(1, Math.floor(finite(level, 1))));
+    return 100 + (safe - 1) * 20;
+  }
   function rankForLevel(level) {
     const safe = Math.min(MAX_LEVEL, Math.max(1, Math.floor(finite(level, 1))));
     let index = 0;
@@ -2362,6 +2541,22 @@
     }
     return chips.join("");
   }
+  function buildVerdict(answer) {
+    const picked = answer.selected ? `you picked ${escapeHtml(answer.selected)}` : "";
+    if (answer.correct) {
+      return `
+        <div class="rv-diff__verdict rv-diff__verdict--right">
+          <span class="rv-diff__verdict-mark" aria-hidden="true">\u2713</span>
+          <span><strong>Correct first try</strong>${picked ? ` \xB7 ${picked}` : ""}</span>
+        </div>`;
+    }
+    const detail = [picked, answer.answer ? `the answer is ${escapeHtml(answer.answer)}` : ""].filter(Boolean).join(", ");
+    return `
+        <div class="rv-diff__verdict rv-diff__verdict--wrong">
+          <span class="rv-diff__verdict-mark" aria-hidden="true">\u2715</span>
+          <span><strong>Wrong answer</strong>${detail ? ` \xB7 ${detail}` : ""}</span>
+        </div>`;
+  }
   function mountRatingPopup(entry, onDone) {
     attachStyles();
     const meta = entry.meta ?? {};
@@ -2371,7 +2566,8 @@
     const questionStreak = Number(state.questionStreak?.current) || 0;
     const dayStreak = Number(state.streak?.currentStreak) || 0;
     const alreadyAwarded = Number(state.questions?.[entry.questionKey]?.xp) || 0;
-    const toggles = { firstTry: false, understood: false };
+    const answer = entry.answer ?? null;
+    const toggles = { firstTry: answer ? answer.correct === true : false, understood: false };
     let selfRating = 3;
     const titleId = "rv-diff-title";
     const sliderHtml = needsSelfRating ? `
@@ -2396,12 +2592,13 @@
         <button type="button" class="rv-diff__close" aria-label="Skip rating">\xD7</button>
       </div>
       <div class="rv-diff__chips">${buildChips(meta)}</div>
-      <p class="rv-diff__lede">${needsSelfRating ? "Revision Village did not publish a difficulty for this one \u2014 rate it yourself." : "Two quick taps and your XP is banked."}</p>
+      <p class="rv-diff__lede">${needsSelfRating ? "Revision Village did not publish a difficulty for this one \u2014 rate it yourself." : answer ? "Revision Village marked your answer \u2014 one tap and your XP is banked." : "Two quick taps and your XP is banked."}</p>
       ${sliderHtml}
       <div class="rv-diff__toggles">
+        ${answer ? buildVerdict(answer) : `
         <button type="button" class="rv-diff__toggle" data-key="firstTry" aria-pressed="false">
           <span class="rv-diff__toggle-dot"></span><span>Got it first try?</span>
-        </button>
+        </button>`}
         <button type="button" class="rv-diff__toggle" data-key="understood" aria-pressed="false">
           <span class="rv-diff__toggle-dot"></span><span>Understood it?</span>
         </button>
@@ -2795,6 +2992,12 @@
     const label = raw.replace(/-/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
     return { label, time: topMs };
   }
+  function greetingFor(date) {
+    const hour = date.getHours();
+    if (hour >= 5 && hour < 12) return "Good morning";
+    if (hour >= 12 && hour < 18) return "Good afternoon";
+    return "Good evening";
+  }
   function orbitRadius(cardRect, bubbleRadius = 60, gutter = 10) {
     const diameter = Math.min(cardRect.width, cardRect.height);
     return Math.max(0, diameter / 2 - bubbleRadius - gutter);
@@ -2825,24 +3028,46 @@
                         \\__ \\__/
                         __/`;
 
+  // src/core/dates.js
+  function pad(value) {
+    return String(value).padStart(2, "0");
+  }
+  function localDayKey(date = /* @__PURE__ */ new Date()) {
+    const value = date instanceof Date ? date : new Date(date);
+    if (Number.isNaN(value.getTime())) return null;
+    return `${value.getFullYear()}-${pad(value.getMonth() + 1)}-${pad(value.getDate())}`;
+  }
+
   // src/content/ui/welcome/index.js
   var WELCOME_ID = "rv-welcome";
   var RANK_TIERS = /* @__PURE__ */ new Set(["bronze", "silver", "gold", "platinum", "diamond", "grandmaster"]);
+  var LONG_VALUE_LENGTH = 8;
   var activeWelcome = null;
   function clearWelcome() {
     if (activeWelcome) activeWelcome.dismiss();
     document.getElementById(WELCOME_ID)?.remove();
   }
-  function buildBubbles(state, previousSeenAt, rank) {
-    const level = Number(state.progression?.level) || 1;
+  function buildBubbles(state, previousSeenAt) {
     const streak = Number(state.streak?.currentStreak) || 0;
     const longestStreak = Number(state.streak?.longestStreak) || 0;
     const achievements = (state.achievements ?? []).length;
     const focusMilestones = Number(state.focusMilestones) || 0;
     const topSubject = getTopSubject(state);
+    const todayQuestions = Number(state.daily?.[localDayKey()]?.questions) || 0;
+    const dailyGoal = Number(state.settings?.dailyGoal) || DEFAULT_DAILY_GOAL;
     return [
-      { label: "Time", value: formatTimeWc(state.timeSpentSeconds ?? 0), sub: "total", deg: 330 },
-      { label: "Level", value: String(level), sub: rank.name, deg: 30 },
+      {
+        label: "Today",
+        value: `${todayQuestions}/${dailyGoal}`,
+        sub: todayQuestions >= dailyGoal ? "goal reached" : "daily goal",
+        deg: 312
+      },
+      {
+        label: "Streak",
+        value: streak > 0 ? `${streak} day${streak === 1 ? "" : "s"}` : "0 days",
+        sub: streak > 0 ? `best ${longestStreak}d` : "complete a question",
+        deg: 48
+      },
       {
         label: "Badges",
         value: String(achievements),
@@ -2850,17 +3075,12 @@
         deg: 90
       },
       {
-        label: "Streak",
-        value: streak > 0 ? `${streak} day${streak === 1 ? "" : "s"}` : "0 days",
-        sub: streak > 0 ? `Best: ${longestStreak}d` : "Complete a question",
-        deg: 150
-      },
-      {
         label: "Subject",
         value: topSubject ? topSubject.label : "None yet",
-        sub: topSubject ? formatTimeWc(Math.floor(topSubject.time / 1e3)) : "Study to unlock",
-        deg: 210
+        sub: topSubject ? formatTimeWc(Math.floor(topSubject.time / 1e3)) : "study to unlock",
+        deg: 132
       },
+      { label: "Time", value: formatTimeWc(state.timeSpentSeconds ?? 0), sub: "studied", deg: 228 },
       { label: "Seen", value: timeSince(previousSeenAt), sub: "last session", deg: 270 }
     ];
   }
@@ -2870,19 +3090,21 @@
     };
     attachStyles();
     const safeState = state ?? {};
-    const level = Number(safeState.progression?.level) || 1;
+    const level = Math.min(MAX_LEVEL, Math.max(1, Math.floor(Number(safeState.progression?.level) || 1)));
+    const maxed = level >= MAX_LEVEL;
+    const progress = maxed ? 100 : Math.min(100, Math.max(0, Math.round(Number(safeState.progression?.progressPercent) || 0)));
+    const xpLeft = Math.max(0, xpForLevel(level) - (Number(safeState.progression?.xp) || 0));
     const rank = rankForLevel(level);
     const override = safeState.profile?.titleOverride;
     const heroTitle = override ? String(override) : rank.name;
     const tier = RANK_TIERS.has(rank.id) ? rank.id : "bronze";
     const name = safeState.profile?.name;
-    const heroName = name ? `${name},` : "Welcome,";
-    const bubbles = buildBubbles(safeState, previousSeenAt, rank);
+    const bubbles = buildBubbles(safeState, previousSeenAt);
     const bubbleHtml = bubbles.map(
-      ({ label, value, sub, deg }) => `
-        <div class="rv-wc__bubble" data-deg="${deg}">
+      ({ label, value, sub, deg }, index) => `
+        <div class="rv-wc__bubble" data-deg="${deg}" style="--rv-wc-i: ${index}">
           <span class="rv-wc__bubble-label">${escapeHtml(label)}</span>
-          <strong class="rv-wc__bubble-value">${escapeHtml(value)}</strong>
+          <strong class="rv-wc__bubble-value${value.length > LONG_VALUE_LENGTH ? " rv-wc__bubble-value--long" : ""}">${escapeHtml(value)}</strong>
           <em class="rv-wc__bubble-sub">${escapeHtml(sub)}</em>
         </div>`
     ).join("");
@@ -2892,14 +3114,26 @@
     <div class="rv-wc__card" role="dialog" aria-modal="true" aria-label="Revision Village Gamifier welcome" tabindex="-1">
       <div class="rv-wc__blob rv-wc__blob--a"></div>
       <div class="rv-wc__blob rv-wc__blob--b"></div>
-      <div class="rv-wc__shine"></div>
+      <div class="rv-wc__orbit"></div>
       <div class="rv-wc__orbital">
-        <pre class="rv-wc__ascii" aria-hidden="true">${escapeHtml(WC_DEER)}</pre>
         <div class="rv-wc__center-top">
           <div class="rv-wc__clock"><span class="rv-wc__hhmm">00</span><span class="rv-wc__colon">:</span><span class="rv-wc__hhmm">00</span></div>
           <div class="rv-wc__hero">
-            <span class="rv-wc__hero-name">${escapeHtml(heroName)}</span>
+            <span class="rv-wc__hero-greet">${escapeHtml(greetingFor(/* @__PURE__ */ new Date()))}${name ? "," : ""}</span>
+            ${name ? `<span class="rv-wc__hero-name">${escapeHtml(name)}</span>` : ""}
+          </div>
+        </div>
+        <div class="rv-wc__core">
+          <pre class="rv-wc__ascii" aria-hidden="true">${escapeHtml(WC_DEER)}</pre>
+          <svg class="rv-wc__ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="rv-wc__ring-track" cx="60" cy="60" r="56"></circle>
+            ${progress > 0 ? `<circle class="rv-wc__ring-fill" cx="60" cy="60" r="56" pathLength="100" style="--rv-wc-progress: ${progress}"></circle>` : ""}
+          </svg>
+          <div class="rv-wc__core-text">
+            <span class="rv-wc__core-label">Level</span>
+            <strong class="rv-wc__core-level">${level}</strong>
             <span class="rv-wc__hero-title rv-wc__hero-title--${escapeHtml(tier)}">${escapeHtml(heroTitle)}</span>
+            <span class="rv-wc__core-sub">${maxed ? "Max level" : `${xpLeft} XP to level ${level + 1}`}</span>
           </div>
         </div>
         <div class="rv-wc__bubbles">${bubbleHtml}</div>
@@ -2926,14 +3160,12 @@
     };
     const layoutBubbles = () => {
       layoutFrame = null;
-      const rect = card.getBoundingClientRect();
-      const radius = orbitRadius(rect);
+      const radius = orbitRadius({ width: card.offsetWidth, height: card.offsetHeight });
       bubbleNodes.forEach((node) => {
         const deg = Number(node.dataset.deg) || 0;
         const rad = (deg - 90) * Math.PI / 180;
-        const x = Math.round(radius * Math.cos(rad));
-        const y = Math.round(radius * Math.sin(rad));
-        node.style.transform = `translate(${x}px, ${y}px)`;
+        node.style.setProperty("--rv-wc-x", `${Math.round(radius * Math.cos(rad))}px`);
+        node.style.setProperty("--rv-wc-y", `${Math.round(radius * Math.sin(rad))}px`);
       });
     };
     const scheduleLayout = () => {

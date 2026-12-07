@@ -18,10 +18,13 @@ flat 20 points.
 
 **Rating popup.** Ticking RV's *Complete* button awards the base XP immediately and opens a small
 in-page card ("How did it go?") asking **Got it first try?** and **Understood it?**, with a live XP
-preview and a 0–5 difficulty slider for questions RV did not label. Multipliers: first try ×1.5,
-not understood ×0.5, question streak ×(1 + 0.1 · streak), daily streak ×(1 + 0.1 · streak), product
-capped at 3×. Skipping the card keeps the base XP. Popups queue, so fast completions are never
-dropped.
+preview. On multiple-choice questions the first-try answer is not asked: RV's own marking of the
+option you picked is read from the question card and shown as *Correct first try* or *Wrong
+answer*. The 0–5 difficulty slider only appears when a question shows no difficulty at all (the
+dots beside Easy/Medium/Hard are used when the page data is unavailable). Multipliers: first try
+×1.5, not understood ×0.5, question streak ×(1 + 0.1 · streak), daily streak ×(1 + 0.1 · streak),
+product capped at 3×. Skipping the card keeps the base XP. Popups queue, so fast completions are
+never dropped.
 
 **Levels and ranks.** Levels 1–50 (100 XP for level 1→2, rising to 1060 for 49→50). Ranks are
 derived from the level: Bronze 1–9, Silver 10–19, Gold 20–29, Platinum 30–39, Diamond 40–49,

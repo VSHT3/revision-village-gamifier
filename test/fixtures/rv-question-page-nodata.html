@@ -13,9 +13,9 @@
   <body>
     <!--
       DOM-fallback fixture: NO __NEXT_DATA__ (soft navigation / markup churn).
-      The content script must fall back to the card chips, so difficultyLevel is
-      known but difficultyValue is not → the rating popup shows the self-rating
-      slider.
+      The content script must fall back to the card: difficulty from the label and
+      the star rating, and — for Question 1, a multiple-choice card answered C when
+      B was right — RV's own answer marking instead of the "first try" question.
     -->
     <nav>IB / IB Math / IB Math AA HL / Questionbank / Number &amp; Algebra / Binomial Theorem</nav>
 
@@ -24,6 +24,13 @@
       <p class="MuiTypography-root MuiTypography-p-xs-semibold">no calculator</p>
       <p class="MuiTypography-root MuiTypography-p-xs-rg">medium</p>
       <span class="MuiRating-root Mui-readOnly" role="img" aria-label="3 Stars"></span>
+      <div class="MuiStack-root">
+        <p class="MuiTypography-root MuiTypography-p-sm-rg">Choose an answer</p>
+        <button class="MuiButtonBase-root MuiButton-root" tabindex="0" type="button"><p class="MuiTypography-root MuiTypography-p-md-semibold">A</p></button>
+        <button class="MuiButtonBase-root MuiButton-root" tabindex="0" type="button"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="#12B76A" viewBox="0 0 256 256"></svg><p class="MuiTypography-root MuiTypography-p-md-semibold">B</p></button>
+        <button class="MuiButtonBase-root MuiButton-root" tabindex="0" type="button"><svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" fill="#B52209" viewBox="0 0 256 256"></svg><p class="MuiTypography-root MuiTypography-p-md-semibold">C</p></button>
+        <button class="MuiButtonBase-root MuiButton-root" tabindex="0" type="button"><p class="MuiTypography-root MuiTypography-p-md-semibold">D</p></button>
+      </div>
       <div class="bar MuiStack-root" data-bar="desktop">
         <button class="MuiButtonBase-root MuiButton-root" type="button" data-analytics-on="click" data-analytics-name="toggleQuestionCompletion" data-analytics-attrs="questionId:c71d0a44-8e3b-4a6c-bf25-5a1d9e7c2b10,questionRef:AA412">
           <span class="MuiButton-icon MuiButton-startIcon"><svg class="MuiSvgIcon-root" viewBox="0 0 24 24" aria-hidden="true" data-testid="CheckCircleOutlineOutlinedIcon"></svg></span>

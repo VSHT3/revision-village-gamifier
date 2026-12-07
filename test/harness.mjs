@@ -289,6 +289,7 @@ export async function readPopup(page) {
     return {
       chips: [...popup.querySelectorAll(".rv-diff__chip")].map((el) => el.textContent.trim()),
       hasSlider: Boolean(popup.querySelector(".rv-diff__slider")),
+      verdict: popup.querySelector(".rv-diff__verdict")?.textContent.replace(/\s+/g, " ").trim() ?? null,
       xp: popup.querySelector(".rv-diff__xp-val")?.textContent.trim() ?? null,
       queue: popup.querySelector(".rv-diff__queue")?.textContent.trim() ?? ""
     };

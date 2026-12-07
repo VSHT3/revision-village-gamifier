@@ -1,5 +1,9 @@
 import {
+  ANSWER_CORRECT_FILL,
+  ANSWER_LETTER_PATTERN,
   COMPLETE_ICON_SELECTOR,
+  DIFFICULTY_POINTS_PER_STAR,
+  DIFFICULTY_STARS_SELECTOR,
   NEXT_DATA_SELECTOR,
   QUESTION_TOGGLE_SELECTOR
 } from "./constants.js";
@@ -246,11 +250,26 @@ export function collectQuestions(pageKey = getPageKey()) {
   return questions;
 }
 
+function findCard(questionId, toggleElement) {
+  const card = questionId ? document.getElementById(questionId) : null;
+  if (card) return card;
+  return toggleElement ? toggleElement.closest("[id]") : null;
+}
+
 function readCardMeta(questionId, toggleElement) {
-  const meta = { difficultyLevel: null, calculatorAllowed: null };
-  let card = questionId ? document.getElementById(questionId) : null;
-  if (!card && toggleElement) card = toggleElement.closest("[id]");
+  const meta = { difficultyLevel: null, difficultyValue: null, calculatorAllowed: null };
+  const card = findCard(questionId, toggleElement);
   if (!card) return meta;
+
+  // The dots beside the label round RV's 0-100 difficulty up to half a star, so this is
+  // within 5 points of the real value: close enough to spare the student a self-rating
+  // when the page data is stale (soft navigation) or missing.
+  const stars = Number.parseFloat(
+    card.querySelector(DIFFICULTY_STARS_SELECTOR)?.getAttribute("aria-label") ?? ""
+  );
+  if (Number.isFinite(stars) && stars > 0 && stars <= 5) {
+    meta.difficultyValue = stars * DIFFICULTY_POINTS_PER_STAR;
+  }
 
   const nodes = [...card.querySelectorAll("p, span")].slice(0, 60);
   for (const node of nodes) {
@@ -275,7 +294,7 @@ export function getQuestionMeta(entry) {
   const questionId = resolved?.questionId ?? null;
   const fromData = questionId ? context.questions.get(questionId) ?? null : null;
   const fromDom = fromData && fromData.difficultyLevel !== null && fromData.calculatorAllowed !== null
-    ? { difficultyLevel: null, calculatorAllowed: null }
+    ? { difficultyLevel: null, difficultyValue: null, calculatorAllowed: null }
     : readCardMeta(questionId, resolved?.element ?? null);
 
   return {
@@ -284,8 +303,36 @@ export function getQuestionMeta(entry) {
     subtopicId: fromData?.subtopicId ?? context.subtopic.id ?? null,
     skillKey: context.skillKey,
     difficultyLevel: fromData?.difficultyLevel ?? fromDom.difficultyLevel,
-    difficultyValue: fromData?.difficultyValue ?? null,
+    difficultyValue: fromData?.difficultyValue ?? fromDom.difficultyValue,
     maximumMark: fromData?.maximumMark ?? null,
     calculatorAllowed: fromData?.calculatorAllowed ?? fromDom.calculatorAllowed
+  };
+}
+
+// How RV itself marked a multiple-choice question, or null when no answer is selected
+// (or the question is not multiple choice). RV decrypts the mark scheme client-side, so
+// its own marking in the card is the only place the verdict is visible.
+export function readAnswerOutcome(entry) {
+  const card = findCard(entry?.questionId ?? null, entry?.element ?? null);
+  if (!card) return null;
+
+  const marks = [];
+  for (const button of card.querySelectorAll("button")) {
+    const letter = (button.textContent ?? "").trim();
+    if (!ANSWER_LETTER_PATTERN.test(letter)) continue;
+    const icon = button.querySelector("svg");
+    if (icon) marks.push({ letter, fill: (icon.getAttribute("fill") ?? "").toLowerCase() });
+  }
+  if (marks.length === 0) return null;
+  if (marks.length === 1) {
+    return { correct: true, selected: marks[0].letter, answer: marks[0].letter };
+  }
+
+  const right = marks.filter((mark) => mark.fill === ANSWER_CORRECT_FILL);
+  const known = marks.length === 2 && right.length === 1;
+  return {
+    correct: false,
+    selected: known ? marks.find((mark) => mark !== right[0]).letter : null,
+    answer: known ? right[0].letter : null
   };
 }

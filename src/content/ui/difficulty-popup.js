@@ -108,6 +108,25 @@ function buildChips(meta) {
   return chips.join("");
 }
 
+function buildVerdict(answer) {
+  const picked = answer.selected ? `you picked ${escapeHtml(answer.selected)}` : "";
+  if (answer.correct) {
+    return `
+        <div class="rv-diff__verdict rv-diff__verdict--right">
+          <span class="rv-diff__verdict-mark" aria-hidden="true">✓</span>
+          <span><strong>Correct first try</strong>${picked ? ` · ${picked}` : ""}</span>
+        </div>`;
+  }
+  const detail = [picked, answer.answer ? `the answer is ${escapeHtml(answer.answer)}` : ""]
+    .filter(Boolean)
+    .join(", ");
+  return `
+        <div class="rv-diff__verdict rv-diff__verdict--wrong">
+          <span class="rv-diff__verdict-mark" aria-hidden="true">✕</span>
+          <span><strong>Wrong answer</strong>${detail ? ` · ${detail}` : ""}</span>
+        </div>`;
+}
+
 function mountRatingPopup(entry, onDone) {
   attachStyles();
 
@@ -119,7 +138,10 @@ function mountRatingPopup(entry, onDone) {
   const dayStreak = Number(state.streak?.currentStreak) || 0;
   const alreadyAwarded = Number(state.questions?.[entry.questionKey]?.xp) || 0;
 
-  const toggles = { firstTry: false, understood: false };
+  // RV's own marking of a multiple-choice answer ({ correct, selected, answer }) replaces
+  // the "first try" question: the verdict is shown, not asked.
+  const answer = entry.answer ?? null;
+  const toggles = { firstTry: answer ? answer.correct === true : false, understood: false };
   let selfRating = 3;
 
   const titleId = "rv-diff-title";
@@ -150,12 +172,15 @@ function mountRatingPopup(entry, onDone) {
       <div class="rv-diff__chips">${buildChips(meta)}</div>
       <p class="rv-diff__lede">${needsSelfRating
         ? "Revision Village did not publish a difficulty for this one — rate it yourself."
-        : "Two quick taps and your XP is banked."}</p>
+        : answer
+          ? "Revision Village marked your answer — one tap and your XP is banked."
+          : "Two quick taps and your XP is banked."}</p>
       ${sliderHtml}
       <div class="rv-diff__toggles">
+        ${answer ? buildVerdict(answer) : `
         <button type="button" class="rv-diff__toggle" data-key="firstTry" aria-pressed="false">
           <span class="rv-diff__toggle-dot"></span><span>Got it first try?</span>
-        </button>
+        </button>`}
         <button type="button" class="rv-diff__toggle" data-key="understood" aria-pressed="false">
           <span class="rv-diff__toggle-dot"></span><span>Understood it?</span>
         </button>

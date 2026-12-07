@@ -45,6 +45,8 @@ with `400 APIValidationError` naming the bad property.
 ```
 All filter keys are optional; `{ "filter": {} }` returns every state of the user.
 Row: `{ id, user_id, question_id, subject_id, topic_id, subtopic_id, status: "complete"|"incomplete", created_at, updated_at, deleted_at, answer }`.
+`answer` is the option the student picked on a multiple-choice question (`"C"`), `null` otherwise
+— it does not say whether that option was right.
 Un-ticking a question on the site leaves the row with `status: "incomplete"`.
 The site itself writes with `PUT /users/v1/questionbank/question_state` (the extension never writes).
 
@@ -82,3 +84,16 @@ Website URLs are built from slugs: `/<group.slug>/<subject.slug>/questionbank/<t
 `/content/v1/questions/search` and `/content/v1/questions/{id}` answer `403 Forbidden`, so
 question difficulty, marks and calculator flags for imported history are unknown. They only
 arrive through `__NEXT_DATA__` when the student opens the page.
+
+## Page data and markup the extension reads
+
+- Question objects in `__NEXT_DATA__` carry `type` (`MCQ`, `SAQ`, `ERQ`, `DBQ`) and `markScheme`,
+  but the mark scheme is encrypted (`U2FsdGVkX1…`, decrypted client-side), so the correct option
+  of a multiple-choice question cannot be read from data.
+- The verdict is therefore read from the card: once an option is chosen, RV adds an `svg` mark
+  inside the correct option's button (always) and inside the chosen button when it is wrong. One
+  marked button = answered correctly, two = wrong. The answer buttons have no analytics
+  attributes; they are found as single-letter `button`s inside the card (`#<questionId>`).
+- `__NEXT_DATA__` is stale after a soft navigation. Difficulty then comes from the card: the
+  Easy/Medium/Hard label plus the MUI rating `[role="img"][aria-label="1.5 Stars"]`, which is
+  the 0–100 value divided by 20 and rounded up to half a star.

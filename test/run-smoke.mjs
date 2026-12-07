@@ -191,7 +191,7 @@ try {
     "rating popup stays closed"
   );
 
-  // --- 5. DOM fallback fixture: self-rating slider --------------------------
+  // --- 5. DOM fallback fixture: difficulty from the card's label + stars -----
   const nodataPage = await openFixtureTab(browser, collector, { label: "tab-nodata", page: "nodata" });
   await waitForBadge(nodataPage).catch(() => {});
   await dismissWelcome(nodataPage).catch(() => {});
@@ -206,20 +206,26 @@ try {
     selfPopup = null;
   }
   report.check(
-    "page without __NEXT_DATA__ falls back to the card chips and asks for a self-rating",
-    selfPopup?.hasSlider === true && has(selfPopup.chips, "medium"),
+    "page without __NEXT_DATA__ reads difficulty from the card instead of asking for a self-rating",
+    selfPopup?.hasSlider === false && has(selfPopup.chips, "medium · 60"),
     JSON.stringify(selfPopup ?? null).slice(0, 200)
   );
   if (selfPopup) {
-    await submitRating(nodataPage, { understood: true, firstTry: true, selfRating: 4 });
+    await submitRating(nodataPage, { understood: true, firstTry: true });
     await waitForPopupClosed(nodataPage).catch(() => {});
     await sleep(1000);
   }
   const afterSelf = await readState(browser);
   report.check(
-    "self-rated question banks XP",
+    "question rated from card data banks XP",
     totalXp(afterSelf) > xpBeforeSelf,
     `${xpBeforeSelf} → ${totalXp(afterSelf)}`
+  );
+  const markedRecord = afterSelf?.questions?.["rv:c71d0a44-8e3b-4a6c-bf25-5a1d9e7c2b10"];
+  report.check(
+    "RV's wrong-answer marking replaces the first-try question",
+    /Wrong answer.*picked C.*answer is B/.test(selfPopup?.verdict ?? "") && markedRecord?.firstTry === false,
+    `verdict=${JSON.stringify(selfPopup?.verdict ?? null)} firstTry=${markedRecord?.firstTry}`
   );
 
   // --- 6. attribute churn must not starve the sync -------------------------

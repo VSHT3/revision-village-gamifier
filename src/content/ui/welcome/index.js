@@ -1,10 +1,21 @@
 import { attachStyles } from "../styles.js";
 import { escapeHtml } from "../html.js";
-import { timeSince, formatTimeWc, getTopSubject, orbitRadius, WC_DEER } from "./helpers.js";
-import { rankForLevel } from "../../../core/xp.js";
+import {
+  timeSince,
+  formatTimeWc,
+  getTopSubject,
+  greetingFor,
+  orbitRadius,
+  WC_DEER
+} from "./helpers.js";
+import { rankForLevel, xpForLevel } from "../../../core/xp.js";
+import { localDayKey } from "../../../core/dates.js";
+import { DEFAULT_DAILY_GOAL, MAX_LEVEL } from "../../../core/constants.js";
 
 const WELCOME_ID = "rv-welcome";
 const RANK_TIERS = new Set(["bronze", "silver", "gold", "platinum", "diamond", "grandmaster"]);
+// Bubble values longer than this drop to the smaller type size so they stay on one line.
+const LONG_VALUE_LENGTH = 8;
 
 let activeWelcome = null;
 
@@ -17,18 +28,30 @@ export function clearWelcome() {
   document.getElementById(WELCOME_ID)?.remove();
 }
 
-// Bubble angles: 11, 1, 3, 5, 7 and 9 o'clock.
-function buildBubbles(state, previousSeenAt, rank) {
-  const level = Number(state.progression?.level) || 1;
+// Three bubbles per side, clockwise from the upper left. The top and bottom of the orbit
+// stay free for the greeting and the buttons.
+function buildBubbles(state, previousSeenAt) {
   const streak = Number(state.streak?.currentStreak) || 0;
   const longestStreak = Number(state.streak?.longestStreak) || 0;
   const achievements = (state.achievements ?? []).length;
   const focusMilestones = Number(state.focusMilestones) || 0;
   const topSubject = getTopSubject(state);
+  const todayQuestions = Number(state.daily?.[localDayKey()]?.questions) || 0;
+  const dailyGoal = Number(state.settings?.dailyGoal) || DEFAULT_DAILY_GOAL;
 
   return [
-    { label: "Time", value: formatTimeWc(state.timeSpentSeconds ?? 0), sub: "total", deg: 330 },
-    { label: "Level", value: String(level), sub: rank.name, deg: 30 },
+    {
+      label: "Today",
+      value: `${todayQuestions}/${dailyGoal}`,
+      sub: todayQuestions >= dailyGoal ? "goal reached" : "daily goal",
+      deg: 312
+    },
+    {
+      label: "Streak",
+      value: streak > 0 ? `${streak} day${streak === 1 ? "" : "s"}` : "0 days",
+      sub: streak > 0 ? `best ${longestStreak}d` : "complete a question",
+      deg: 48
+    },
     {
       label: "Badges",
       value: String(achievements),
@@ -36,17 +59,12 @@ function buildBubbles(state, previousSeenAt, rank) {
       deg: 90
     },
     {
-      label: "Streak",
-      value: streak > 0 ? `${streak} day${streak === 1 ? "" : "s"}` : "0 days",
-      sub: streak > 0 ? `Best: ${longestStreak}d` : "Complete a question",
-      deg: 150
-    },
-    {
       label: "Subject",
       value: topSubject ? topSubject.label : "None yet",
-      sub: topSubject ? formatTimeWc(Math.floor(topSubject.time / 1000)) : "Study to unlock",
-      deg: 210
+      sub: topSubject ? formatTimeWc(Math.floor(topSubject.time / 1000)) : "study to unlock",
+      deg: 132
     },
+    { label: "Time", value: formatTimeWc(state.timeSpentSeconds ?? 0), sub: "studied", deg: 228 },
     { label: "Seen", value: timeSince(previousSeenAt), sub: "last session", deg: 270 }
   ];
 }
@@ -58,21 +76,25 @@ export function showWelcome(state, { previousSeenAt = null, onDisableSession = n
   attachStyles();
 
   const safeState = state ?? {};
-  const level = Number(safeState.progression?.level) || 1;
+  const level = Math.min(MAX_LEVEL, Math.max(1, Math.floor(Number(safeState.progression?.level) || 1)));
+  const maxed = level >= MAX_LEVEL;
+  const progress = maxed
+    ? 100
+    : Math.min(100, Math.max(0, Math.round(Number(safeState.progression?.progressPercent) || 0)));
+  const xpLeft = Math.max(0, xpForLevel(level) - (Number(safeState.progression?.xp) || 0));
   const rank = rankForLevel(level);
   const override = safeState.profile?.titleOverride;
   const heroTitle = override ? String(override) : rank.name;
   const tier = RANK_TIERS.has(rank.id) ? rank.id : "bronze";
   const name = safeState.profile?.name;
-  const heroName = name ? `${name},` : "Welcome,";
-  const bubbles = buildBubbles(safeState, previousSeenAt, rank);
+  const bubbles = buildBubbles(safeState, previousSeenAt);
 
   const bubbleHtml = bubbles
     .map(
-      ({ label, value, sub, deg }) => `
-        <div class="rv-wc__bubble" data-deg="${deg}">
+      ({ label, value, sub, deg }, index) => `
+        <div class="rv-wc__bubble" data-deg="${deg}" style="--rv-wc-i: ${index}">
           <span class="rv-wc__bubble-label">${escapeHtml(label)}</span>
-          <strong class="rv-wc__bubble-value">${escapeHtml(value)}</strong>
+          <strong class="rv-wc__bubble-value${value.length > LONG_VALUE_LENGTH ? " rv-wc__bubble-value--long" : ""}">${escapeHtml(value)}</strong>
           <em class="rv-wc__bubble-sub">${escapeHtml(sub)}</em>
         </div>`
     )
@@ -84,14 +106,28 @@ export function showWelcome(state, { previousSeenAt = null, onDisableSession = n
     <div class="rv-wc__card" role="dialog" aria-modal="true" aria-label="Revision Village Gamifier welcome" tabindex="-1">
       <div class="rv-wc__blob rv-wc__blob--a"></div>
       <div class="rv-wc__blob rv-wc__blob--b"></div>
-      <div class="rv-wc__shine"></div>
+      <div class="rv-wc__orbit"></div>
       <div class="rv-wc__orbital">
-        <pre class="rv-wc__ascii" aria-hidden="true">${escapeHtml(WC_DEER)}</pre>
         <div class="rv-wc__center-top">
           <div class="rv-wc__clock"><span class="rv-wc__hhmm">00</span><span class="rv-wc__colon">:</span><span class="rv-wc__hhmm">00</span></div>
           <div class="rv-wc__hero">
-            <span class="rv-wc__hero-name">${escapeHtml(heroName)}</span>
+            <span class="rv-wc__hero-greet">${escapeHtml(greetingFor(new Date()))}${name ? "," : ""}</span>
+            ${name ? `<span class="rv-wc__hero-name">${escapeHtml(name)}</span>` : ""}
+          </div>
+        </div>
+        <div class="rv-wc__core">
+          <pre class="rv-wc__ascii" aria-hidden="true">${escapeHtml(WC_DEER)}</pre>
+          <svg class="rv-wc__ring" viewBox="0 0 120 120" aria-hidden="true">
+            <circle class="rv-wc__ring-track" cx="60" cy="60" r="56"></circle>
+            ${progress > 0
+              ? `<circle class="rv-wc__ring-fill" cx="60" cy="60" r="56" pathLength="100" style="--rv-wc-progress: ${progress}"></circle>`
+              : ""}
+          </svg>
+          <div class="rv-wc__core-text">
+            <span class="rv-wc__core-label">Level</span>
+            <strong class="rv-wc__core-level">${level}</strong>
             <span class="rv-wc__hero-title rv-wc__hero-title--${escapeHtml(tier)}">${escapeHtml(heroTitle)}</span>
+            <span class="rv-wc__core-sub">${maxed ? "Max level" : `${xpLeft} XP to level ${level + 1}`}</span>
           </div>
         </div>
         <div class="rv-wc__bubbles">${bubbleHtml}</div>
@@ -120,16 +156,16 @@ export function showWelcome(state, { previousSeenAt = null, onDisableSession = n
     if (clockParts[1]) clockParts[1].textContent = String(now.getMinutes()).padStart(2, "0");
   };
 
+  // Positions are handed to CSS as custom properties so the stylesheet owns the transform
+  // (entrance scale, compact-layout reset).
   const layoutBubbles = () => {
     layoutFrame = null;
-    const rect = card.getBoundingClientRect();
-    const radius = orbitRadius(rect);
+    const radius = orbitRadius({ width: card.offsetWidth, height: card.offsetHeight });
     bubbleNodes.forEach((node) => {
       const deg = Number(node.dataset.deg) || 0;
       const rad = ((deg - 90) * Math.PI) / 180;
-      const x = Math.round(radius * Math.cos(rad));
-      const y = Math.round(radius * Math.sin(rad));
-      node.style.transform = `translate(${x}px, ${y}px)`;
+      node.style.setProperty("--rv-wc-x", `${Math.round(radius * Math.cos(rad))}px`);
+      node.style.setProperty("--rv-wc-y", `${Math.round(radius * Math.sin(rad))}px`);
     });
   };
 
